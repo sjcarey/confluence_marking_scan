@@ -1,0 +1,176 @@
+"""Scan a folder and write the CSV report. Nothing here uses the network."""
+
+from __future__ import annotations
+
+import csv
+import os
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .manifest import FAILED, MANIFEST, STATUS, load_manifest, load_status, path_key, private_opener
+from .reader import SCANNED_TYPES, looks_scannable
+from .worker import FileResult, Reader
+
+MARKED = "marked"
+CLEARED = "likely cleared"
+NOTHING = "no marking found"
+INCOMPLETE = "could not read / incompletely checked"
+NOT_SCANNED = "not scanned (file type)"
+
+COLUMNS = ["file", "status", "matched_term", "match_kind", "location", "page_or_slide", "count",
+           "notes", "page_title", "page_id", "attachment_title", "attachment_id", "version",
+           "is_current_version"]
+
+
+@dataclass
+class Item:
+    path: str  # relative to the scanned folder
+    kind: str  # "scan", "other" or "problem"
+    problem: str = ""
+    row: dict | None = None  # manifest row, for files that were not downloaded
+
+
+@dataclass
+class Summary:
+    files: Counter = field(default_factory=Counter)
+    other_types: Counter = field(default_factory=Counter)
+    marked: list[str] = field(default_factory=list)
+    incomplete: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def needs_attention(self) -> bool:
+        return bool(self.files[MARKED] or self.files[INCOMPLETE])
+
+
+def find_files(folder: Path, skip: set[Path]) -> list[Item]:
+    items: list[Item] = []
+
+    def relative(path) -> str:
+        return Path(path).relative_to(folder).as_posix()
+
+    def failed(error: OSError) -> None:
+        items.append(Item(relative(error.filename), "problem", "folder could not be opened"))
+
+    for parent, folders, names in os.walk(folder, onerror=failed):
+        folders.sort()
+        for name in list(folders):
+            if os.path.islink(os.path.join(parent, name)):
+                items.append(Item(relative(os.path.join(parent, name)), "problem",
+                                  "link to another folder was not followed"))
+        for name in sorted(names):
+            path = Path(parent, name)
+            if path in skip:
+                continue
+            extension = path.suffix.lower()
+            if not path.is_file():
+                items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
+            elif extension in SCANNED_TYPES or (not extension and _sniff(path)):
+                items.append(Item(relative(path), "scan"))
+            else:
+                items.append(Item(relative(path), "other"))
+    return items
+
+
+def _sniff(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return looks_scannable(f.read(1024))
+    except OSError:
+        return True  # so that it is reported as unreadable
+
+
+def file_status(result: FileResult) -> str:
+    kinds = {finding.hit.kind for finding in result.findings}
+    if "marking" in kinds:
+        return MARKED
+    if result.problems:
+        return INCOMPLETE
+    return CLEARED if kinds else NOTHING
+
+
+def spreadsheet_safe(value) -> str:
+    """Stop a spreadsheet from running a file name or page title as a formula."""
+    text = str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: dict,
+         timeout: float = 1800, manifest: Path | None = None, say=print) -> Summary:
+    folder = folder.resolve()
+    skip = {folder / STATUS}
+    if manifest is None and (folder / MANIFEST).is_file():
+        manifest = folder / MANIFEST
+    rows = load_manifest(manifest) if manifest else []
+    if manifest:
+        skip.add(manifest.resolve())
+    by_file = {path_key(r["file"]): r for r in rows if r["file"]}
+
+    items = find_files(folder, skip)
+    present = {path_key(i.path) for i in items}
+    for row in rows:
+        if row["status"] == FAILED or (row["file"] and path_key(row["file"]) not in present):
+            name = row["file"] or row["attachment_title"] or f"page {row['page_id']}"
+            reason = row["note"] if row["status"] == FAILED else "listed in the manifest but missing"
+            if row["status"] == FAILED:
+                reason = f"not downloaded: {reason}"
+            items.append(Item(name, "problem", reason, row))
+    download = load_status(folder)
+    if download is not None and download.get("complete") is not True:
+        items.append(Item("(download)", "problem",
+                          "the download did not finish, so attachments may be missing"))
+
+    summary = Summary()
+    report.parent.mkdir(parents=True, exist_ok=True)
+    partial = report.with_name(report.name + ".partial")
+    total = sum(i.kind == "scan" for i in items)
+    done = 0
+    with (open(partial, "x", newline="", encoding="utf-8-sig", opener=private_opener) as f,
+          Reader(patterns_path, tool_options, timeout) as reader):
+        writer = csv.DictWriter(f, COLUMNS)
+        writer.writeheader()
+        for item in items:
+            if item.kind == "scan":
+                done += 1
+                say(f"[{done}/{total}] {printable(item.path)}")
+                path = folder / item.path
+                result = reader.check(str(path), path.suffix)
+                status = file_status(result)
+            else:
+                result = FileResult([], [item.problem] if item.problem else [])
+                status = INCOMPLETE if item.kind == "problem" else NOT_SCANNED
+            if status == MARKED:
+                summary.marked.append(item.path)
+            elif status == INCOMPLETE:
+                summary.incomplete.append((item.path, "; ".join(result.problems)))
+            elif status == NOT_SCANNED:
+                summary.other_types[Path(item.path).suffix.lower() or "(no extension)"] += 1
+            summary.files[status] += 1
+            origin = item.row or by_file.get(path_key(item.path), {})
+            for row in report_rows(item.path, status, result, origin):
+                writer.writerow({k: spreadsheet_safe(v) for k, v in row.items()})
+            f.flush()
+    os.replace(partial, report)
+    return summary
+
+
+def report_rows(path: str, status: str, result: FileResult, origin: dict):
+    base = {
+        "file": path, "status": status, "notes": "; ".join(result.problems),
+        "page_title": origin.get("page_title", ""), "page_id": origin.get("page_id", ""),
+        "attachment_title": origin.get("attachment_title", ""),
+        "attachment_id": origin.get("attachment_id", ""),
+        "version": origin.get("version", ""), "is_current_version": origin.get("is_current", ""),
+    }
+    if not result.findings:
+        yield base
+    order = {"marking": 0, "clearance statement": 1, "cleared marking": 2}
+    for finding in sorted(result.findings, key=lambda x: order[x.hit.kind]):
+        yield {**base, "matched_term": finding.hit.term, "match_kind": finding.hit.kind,
+               "location": finding.location, "page_or_slide": finding.number,
+               "count": finding.count}
+
+
+def printable(text: str) -> str:
+    """File names may hold control characters that would disturb a terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)

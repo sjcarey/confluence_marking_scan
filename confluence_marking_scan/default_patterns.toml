@@ -1,0 +1,149 @@
+# Marking patterns for "marking-scan scan".
+#
+# Copy this file, edit the copy, and pass it with  --patterns my_patterns.toml
+# Ask your export compliance office which phrases to use before a real scan.
+#
+# [[marking]]  a term that means "this file carries an export-control marking"
+#   name            what appears in the report (never text from the document)
+#   phrase          plain words. Upper/lower case, line breaks, hyphens, repeated
+#                   spaces and l e t t e r - s p a c i n g are all tolerated.
+#                   Punctuation in the phrase is optional in the document: write
+#                   "U.S." to find "U.S.", "US" and "U. S.".
+#   regex           use instead of "phrase" for a Python regular expression.
+#                   Use single quotes, so backslashes need no doubling.
+#   case_sensitive  true or false (default false)
+#
+# [[clearance]]  a statement that the file is NOT controlled
+#   name, regex, case_sensitive as above. In the regex, {marking} stands for one
+#   marking or a list of them ("ITAR or EAR"). Only the markings covered by
+#   {marking} are treated as cleared; any other marking still counts.
+#
+# doubt_before / doubt_after are regular expressions. A clearance statement is
+# ignored when one of them appears earlier / later in the same sentence, for
+# example "does not contain ITAR data EXCEPT in section 3".
+
+doubt_before = '\b(?:if|whether|unless|ensure|verify|confirm|until|not|cannot|never)\b|\[\s*\]|[☐□]'
+doubt_after = '\b(?:except|excepting|exception|unless|other than|but|however|until|apart from|aside from|only if|provided that)\b'
+
+# --- Phrases required by the organization. Add further ones here. ---
+
+[[marking]]
+name = "technical data controlled under the U.S. Export Regulations"
+phrase = "The technical data in this document is controlled under the U.S. Export Regulations"
+
+# The core of the phrase above, for small changes such as "this presentation".
+[[marking]]
+name = "controlled under the U.S. Export Regulations"
+phrase = "controlled under the U.S. Export Regulations"
+
+# --- General export-control terms ---
+
+[[marking]]
+name = "export controlled"
+phrase = "export controlled"
+
+# Broad: also matches "Export Control Office". Remove it if it marks too much.
+[[marking]]
+name = "export control(s)"
+regex = '\bexport[\s-]+controls?\b'
+
+[[marking]]
+name = "export control warning/notice"
+regex = '\bexport[\s-]+control(?:s|led)?[\s-]+(?:warning|notice|statement|marking)\b|\b(?:warning|notice)\b\W{1,5}export[\s-]+control'
+
+[[marking]]
+name = "subject to export control"
+regex = '\bsubject\s+to\s+(?:the\s+)?(?:U\.?\s?S\.?\s+)?export[\s-]+control(?!led)'
+
+[[marking]]
+name = "ITAR"
+regex = '\bITAR\b|(?-i:\bI[. ]{1,2}T[. ]{1,2}A[. ]{1,2}R\b)'
+
+[[marking]]
+name = "International Traffic in Arms Regulations"
+phrase = "International Traffic in Arms"
+
+[[marking]]
+name = "Arms Export Control Act"
+phrase = "Arms Export Control Act"
+
+# Capitals only, and not "EAR PROTECTION" and similar.
+[[marking]]
+name = "EAR"
+regex = '\bEAR\b(?![\s-]+(?:PROTECT\w*|PLUGS?|MUFFS?|INFECTIONS?|CANALS?|DRUMS?|DEFENDERS?|PIECES?)\b)|\bE\.\s?A\.\s?R\b'
+case_sensitive = true
+
+[[marking]]
+name = "EAR99"
+regex = '\bEAR\s?99\b'
+case_sensitive = true
+
+[[marking]]
+name = "Export Administration Regulations"
+phrase = "Export Administration Regulations"
+
+[[marking]]
+name = "ECCN"
+regex = '\bECCNs?\b'
+
+[[marking]]
+name = "Export Control Classification Number"
+phrase = "Export Control Classification Number"
+
+[[marking]]
+name = "Commerce Control List"
+phrase = "Commerce Control List"
+
+[[marking]]
+name = "USML"
+regex = '\bUSML\b'
+
+[[marking]]
+name = "United States Munitions List"
+regex = '\b(?:United\s+States|U\.?\s?S\.?)\s+Munitions\s+List\b'
+
+[[marking]]
+name = "22 CFR 120-130"
+regex = '\b22\s*,?\s*(?:C\.?\s*F\.?\s*R\b\.?|Code\s+of\s+Federal\s+Regulations)[\s,]*(?:(?:§+|parts?|pts?\.?|sections?|sec\.?|chapter)\s*)*(?:12\d|130)\b(?:\.\d+)?(?:\s*(?:-|to|through)\s*(?:part\s*)?\d{3}\b)?'
+
+[[marking]]
+name = "15 CFR 730-774"
+regex = '\b15\s*,?\s*(?:C\.?\s*F\.?\s*R\b\.?|Code\s+of\s+Federal\s+Regulations)[\s,]*(?:(?:§+|parts?|pts?\.?|sections?|sec\.?|chapter)\s*)*(?:7[3-6]\d|77[0-4])\b(?:\.\d+)?(?:\s*(?:-|to|through)\s*(?:part\s*)?\d{3}\b)?'
+
+[[marking]]
+name = "CUI//SP-EXPT"
+regex = '\b(?:CUI|CONTROLLED)\s*/\s*/[^\n]{0,80}?\bEXPTR?\b|\bSP\s*-\s*EXPTR?\b'
+
+# Examples to enable if your compliance office wants them. These are more likely
+# to match text that is not a marking.
+#
+# [[marking]]
+# name = "ECCN-style number"
+# regex = '\b[0-9][A-E][0-9]{3}(?:\.[a-z])?\b'
+# case_sensitive = true
+#
+# [[marking]]
+# name = "Distribution Statement B-F"
+# regex = '\bdistribution\s+statement\s+[B-F]\b'
+
+[[clearance]]
+name = "does not contain (marking)"
+regex = '\b(?:(?:does|do|did)\s+not\s+(?:contain|include|disclose|reveal)|not\s+to\s+contain|to\s+not\s+contain|contains?\s+no|contains?\s+neither|contained\s+no|free\s+(?:of|from))\b{filler}{marking}'
+
+[[clearance]]
+name = "is not (marking)"
+regex = '\b(?:is|are|was|were)\s+(?:not|neither)\b{filler}{marking}'
+
+[[clearance]]
+name = "not subject to (marking)"
+regex = '\bnot\s+subject\s+to\b{filler}{marking}'
+
+[[clearance]]
+name = "no (marking) / non-(marking)"
+regex = '\b(?:no\b|non(?:\s*-\s*|\s+)){filler}{marking}(?![^.;]{0,80}\b(?:may|must|shall|should|can|will)\b)'
+
+# A clearance that names no marking is reported too, but never cancels a marking.
+#
+# [[clearance]]
+# name = "cleared for public release"
+# regex = '\b(?:cleared|approved)\s+for\s+(?:unlimited\s+|public\s+)?release\b'

@@ -1,0 +1,200 @@
+# confluence-marking-scan
+
+A command-line tool that looks for export-control markings, such as "EXPORT CONTROLLED",
+ITAR or CUI//SP-EXPT, in files attached to a Confluence space.
+
+It has two separate steps:
+
+1. `download` copies a space's attachments, with their older versions, to a local folder.
+2. `scan` searches a local folder and writes a CSV report. It works on any folder, so an
+   administrator can supply the files instead.
+
+> **A clean result is not proof.** The tool finds *markings*. It cannot recognize controlled
+> content that nobody marked.
+
+## Before you use it on real files
+
+- **Never let an AI assistant read real attachments or real reports.** What an assistant such as
+  Claude reads is sent to its provider's servers, and a real document may be export controlled.
+  Run this tool yourself, in your own terminal, on a machine approved for such files. Do not
+  paste its output, reports or errors into an assistant, and do not open the download or report
+  folder in one. Use only synthetic files for development.
+- **Ask your export compliance office first** which marking phrases to search for, where the
+  downloaded copies and reports may be stored, and what to do when a file matches. Do not
+  forward, delete or move a matching file before you know.
+- Downloading makes new copies of files that may be controlled. Remove them as your compliance
+  office directs.
+
+## Setup
+
+Python 3.11 or later is needed.
+
+```bash
+python3 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install .
+```
+
+Two optional programs do part of the work. Without them the tool still runs, but it reports the
+affected files as incompletely checked, never as clean.
+
+| Program | Needed for | macOS (Homebrew) | Debian/Ubuntu |
+|---|---|---|---|
+| Tesseract | scanned PDF pages, images | `brew install tesseract` | `apt install tesseract-ocr` |
+| LibreOffice | `.doc`, `.ppt`, EMF/WMF images | `brew install --cask libreoffice` | `apt install libreoffice` |
+
+## Scan a folder
+
+```bash
+.venv/bin/marking-scan scan path/to/folder
+```
+
+This writes `reports/scan-<date>-<time>.csv`. Scanned files are only read, never changed, moved
+or deleted. Useful options (`marking-scan scan --help` lists all):
+
+| Option | Meaning |
+|---|---|
+| `-o FILE` | where to write the report (never inside the scanned folder) |
+| `--patterns FILE` | your own patterns file |
+| `--manifest FILE` | a manifest, if it is not `manifest.csv` in the folder |
+| `--ocr-all-pages` | OCR every PDF page (slow, most thorough) |
+| `--temp-dir DIR` | where temporary copies of files being converted go |
+| `--timeout SECONDS` | longest time for one file (default 1800) |
+
+The exit code is 0 if nothing needs attention, 1 if a file is marked or incompletely checked, and
+2 if the scan could not run.
+
+### Reading the report
+
+There is one row for each term and place in a file, or a single row for a file without any.
+
+| `status` | Meaning |
+|---|---|
+| `marked` | at least one marking that no clearance statement covers |
+| `likely cleared` | only markings inside statements such as "does not contain export controlled information". Have a person check these. |
+| `no marking found` | everything the tool can read was read, and nothing matched |
+| `could not read / incompletely checked` | password-protected, corrupt, failed, or partly unchecked. `notes` says why. Have a person check these. |
+| `not scanned (file type)` | not a `.pdf`, `.doc`, `.docx`, `.ppt` or `.pptx` file |
+
+A marked file may also be incompletely checked; see its `notes`. `match_kind` tells a real
+`marking` from a `clearance statement` and a `cleared marking` inside one. `location` says where
+the match is, for example header, speaker notes, slide master, OCR or file name.
+`page_or_slide` is filled in for PDF and PowerPoint; Word files do not store page numbers.
+
+The report and the console never show text from inside a document. They do show file names and,
+in the report, page titles, which can be sensitive themselves. A leading `'` in a cell stops
+spreadsheets from treating a name such as `=x` as a formula.
+
+## Change the patterns
+
+Copy the built-in file, edit the copy, and pass it with `--patterns`:
+
+```bash
+cp confluence_marking_scan/default_patterns.toml my_patterns.toml
+```
+
+A plain phrase takes three lines, and ignores case, line breaks, hyphens and extra spaces:
+
+```toml
+[[marking]]
+name = "company phrase"
+phrase = "Contains Controlled Technology"
+```
+
+The comments in the file explain regular expressions, clearance statements and case. The
+built-in list is a starting point, not an official one. "EAR" is matched only in capitals, as a
+separate word, and not in phrases such as "EAR PROTECTION".
+
+## Download a space
+
+The tool uses the REST API of Confluence Server / Data Center (not Confluence Cloud). It needs a
+personal access token, which Confluence offers from version 7.9 on, under your profile's
+settings. Give the token only through an environment variable. This prompt keeps it out of your
+shell history (zsh; in bash use `read -rs CONFLUENCE_TOKEN`):
+
+```bash
+read -rs "CONFLUENCE_TOKEN?Token: " && export CONFLUENCE_TOKEN
+```
+
+```bash
+.venv/bin/marking-scan download https://confluence.example.org SPACEKEY downloads/SPACEKEY
+```
+
+```bash
+unset CONFLUENCE_TOKEN
+```
+
+Include the context path in the address if there is one (`https://example.org/confluence`). If the
+server's certificate comes from your organization's own authority, add `--ca-bundle FILE`.
+
+- Only GET requests are sent, and only to the given server. The token is never written or shown.
+- Attachments of pages and blog posts are included, with every older version still on the server.
+- Files are named `<page id>/<attachment id>_v<version>_<title>`. `manifest.csv` links each to its
+  page, attachment ID and version, and `scan` copies this to its report.
+- Run the same command again to continue after an interruption, retry failures, or fetch new
+  versions. Complete files are not fetched again.
+- Failed downloads stay in the manifest, and `scan` reports them as incompletely checked. It also
+  reports a download that did not finish.
+
+## Limits
+
+**What the download cannot see**
+
+- The API leaves out pages and attachments that your account may not view, without saying so.
+  Even Confluence administrators may not see restricted pages in search results or listings. For
+  a complete check, an administrator may need to supply the files, for example from a backup or
+  the attachment storage. Then use `scan` on that folder alone.
+- Trashed pages and attachments, unpublished drafts, and files attached to the space itself (such
+  as its logo) are not included. An administrator must check those.
+- Text on Confluence pages, in comments, and in linked or embedded content from other systems is
+  not checked. The tool covers attachments only.
+- An older version deleted from the server is reported as a failed download on every run.
+
+**What the scan can miss**
+
+- Controlled content without a marking, and marking phrases missing from the patterns file.
+- Handwriting, blurred, very small, slanted or artistic text in images. OCR makes mistakes, and an
+  image in which it finds nothing is not flagged in Word and PowerPoint files.
+- Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
+- Other file types, such as `.xlsx`, `.zip`, `.docm` or images attached on their own. They are
+  listed, not searched. Audio, video and unusual embedded objects make a file incompletely
+  checked.
+
+**What it can report wrongly**
+
+- Documents *about* export control, such as training slides, will be marked. The default pattern
+  "export control(s)" is broad, and also matches the name of an export control office.
+- A clearance statement may be misread in either direction. "Likely cleared" is a hint for a
+  person, not a decision.
+
+**Privacy of a scan**
+
+- `scan` makes no network connections; the process that reads files is blocked from opening any.
+  LibreOffice, a separate program, runs with a temporary profile that disables macros, links and
+  remote content. On macOS it also runs in a sandbox without network access. On other systems,
+  disconnect the machine if you need that guarantee.
+- To convert a `.doc` or `.ppt`, a temporary copy is made and then removed. A crash or power cut
+  can leave a folder named `marking-scan-*` behind. `--temp-dir` controls where.
+
+## Tests
+
+```bash
+.venv/bin/pip install -e '.[test]'
+```
+
+```bash
+.venv/bin/pytest
+```
+
+The tests generate all their files, and imitate Confluence with a small server on the same
+computer. Tests that need Tesseract or LibreOffice are skipped if it is not installed. The tool
+has not been tested against a real Confluence server.
+
+## Acknowledgement of AI use
+
+The code, tests and documentation in this repository were written by Claude Opus 5.6
+(`claude-opus-5-6`), an AI model by Anthropic, working in Claude Code under a person's direction.
+The model worked only with synthetic files. It had no access to the Confluence server, to any real
+attachment or to any real scan report. Review the code before relying on its results.

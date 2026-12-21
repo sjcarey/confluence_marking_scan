@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "confluence-marking-scan"
+version = "0.1.0"
+description = "Find export-control markings in files attached to a Confluence space"
+requires-python = ">=3.11"
+dependencies = [
+    "lxml>=5",
+    "olefile>=0.47",
+    "Pillow>=10",
+    "pypdf[crypto]>=5",
+    "pypdfium2>=4.30",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "python-docx>=1.1", "python-pptx>=1.0", "reportlab>=4"]
+
+[project.scripts]
+marking-scan = "confluence_marking_scan.cli:main"
+
+[tool.setuptools]
+packages = ["confluence_marking_scan"]
+
+[tool.setuptools.package-data]
+confluence_marking_scan = ["default_patterns.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

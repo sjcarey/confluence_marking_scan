@@ -1,0 +1,30 @@
+# Downloaded attachments and scan reports may be controlled or sensitive.
+/downloads/
+/reports/
+/data/
+manifest.csv
+download_status.json
+scan-*.csv
+*.csv.partial
+*.part
+
+# Never commit documents. Tests generate their own synthetic files.
+*.pdf
+*.doc
+*.docx
+*.ppt
+*.pptx
+
+# Secrets
+.env
+.env.*
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.DS_Store
