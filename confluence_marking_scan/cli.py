@@ -55,7 +55,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return run_scan(args) if args.command == "scan" else run_download(args)
+        if args.command == "scan":
+            return run_scan(args)
+        if args.command == "download":
+            return run_download(args)
+        raise AssertionError(f"unhandled command: {args.command}")
     except KeyboardInterrupt:
         print("\nInterrupted. The result is incomplete.", file=sys.stderr)
         return 130
