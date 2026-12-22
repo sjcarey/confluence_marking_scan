@@ -1,4 +1,4 @@
-"""Read legacy binary .doc and .ppt files, and other OLE containers."""
+"""Read legacy binary .doc, .ppt and .xls files, and other OLE containers."""
 
 from __future__ import annotations
 
@@ -42,6 +42,9 @@ def read_ole(content: Content, data: bytes, tools: Tools,
             if len(header) == 16 and struct.unpack_from("<I", header, 12)[0] == 0xF3D1C4DF:
                 raise Unreadable(PASSWORD)
         return read_by_conversion(content, data, "ppt", tools, read_embedded,
+                                  _strings(streams, load))
+    if "Workbook" in streams or "Book" in streams:
+        return read_by_conversion(content, data, "xls", tools, read_embedded,
                                   _strings(streams, load))
 
     content.add(_strings(streams, load), "embedded object (raw text)")

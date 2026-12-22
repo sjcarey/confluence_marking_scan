@@ -106,7 +106,7 @@ def run_scan(args) -> int:
         print("Tesseract was not found. Files with images or scanned pages will be reported "
               "as incompletely checked.")
     if not libreoffice:
-        print("LibreOffice was not found. Every .doc and .ppt file will be reported as "
+        print("LibreOffice was not found. Every .doc, .ppt, .xls and .rtf file will be reported as "
               "incompletely checked, unless a marking is found in its raw text.")
     options = {
         "tesseract": tesseract, "libreoffice": libreoffice,

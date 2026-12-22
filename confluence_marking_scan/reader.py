@@ -4,16 +4,24 @@ from __future__ import annotations
 
 import html
 import re
+from typing import Callable
 
-from . import legacy, ooxml, pdf
-from .content import MAX_DEPTH, Content, MarkingFound, Unreadable, decode_text, raw_strings
+from . import archive, legacy, ooxml, pdf
+from .content import MAX_DEPTH, Content, MarkingFound, Unreadable, decode_text, raw_strings, type_label
 from .external import Tools
 
-DOCUMENT_TYPES = (".pdf", ".doc", ".docx", ".ppt", ".pptx")
+OFFICE_TYPES = (".doc", ".docx", ".docm", ".dotx", ".dotm", ".ppt", ".pptx", ".pptm", ".ppsx",
+                ".ppsm", ".potx", ".potm", ".xls", ".xlsx", ".xlsm", ".xlsb", ".xltx", ".xltm")
+DOCUMENT_TYPES = (".pdf", *OFFICE_TYPES, ".zip")
 # Read as text whatever they hold. Other files are, if they turn out to be text.
 TEXT_TYPES = (".txt", ".text", ".csv", ".tsv", ".log", ".md", ".rtf", ".htm", ".html", ".xml")
 SCANNED_TYPES = DOCUMENT_TYPES + TEXT_TYPES
 _TAG = re.compile(r"<[/?]?[A-Za-z][^<>]*>")
+
+
+def is_lock_file(name: str, size: int) -> bool:
+    """Office keeps a tiny "~$name.docx" with the user's name while a file is open."""
+    return name.startswith("~$") and name.lower().endswith(OFFICE_TYPES) and size <= 1024
 
 
 def looks_like_pdf(data: bytes) -> bool:
@@ -28,21 +36,23 @@ def looks_scannable(head: bytes, extension: str) -> bool:
     return decode_text(head) is not None
 
 
-def read_document(content: Content, data: bytes, extension: str, tools: Tools) -> None:
-    """Read one file. Raises Unreadable if nothing (more) in it can be checked."""
-    if not data:
-        if extension.lower() not in DOCUMENT_TYPES:
-            return  # an empty text file is not damaged
-        raise Unreadable("empty file")
+def read_document(content: Content, data: bytes, extension: str, tools: Tools,
+                  progress: Callable[[], None] = lambda: None) -> None:
+    """Read one file. Raises Unreadable if nothing (more) in it can be checked.
+
+    `progress` is called before each file in an archive.
+    """
 
     def embedded(depth: int):
-        def read_embedded(inner: bytes, inner_extension: str) -> Content:
+        def read_embedded(inner: bytes, inner_extension: str, nested: bool = True) -> Content:
+            if not nested:
+                progress()
             found = content.new()
             if depth >= MAX_DEPTH:
                 found.problem("documents are nested too deeply")
                 return found
             try:
-                _read(found, inner, inner_extension, tools, embedded(depth + 1), nested=True)
+                _read(found, inner, inner_extension, tools, embedded(depth + 1), nested)
             except Unreadable as exc:
                 found.problem(str(exc))
             except MarkingFound:
@@ -55,9 +65,16 @@ def read_document(content: Content, data: bytes, extension: str, tools: Tools) -
 
 def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embedded,
           nested: bool) -> None:
+    """`nested` is for parts of a document, unlike files on disk or in an archive."""
+    if not data:
+        if not nested and f".{extension}" in DOCUMENT_TYPES:
+            raise Unreadable("empty file")
+        return  # an empty text file is not damaged
     # Content decides, not the name: files are often given the wrong extension.
     if data.startswith(legacy.OLE_MAGIC):
         return legacy.read_ole(content, data, tools, read_embedded)
+    if archive.is_archive(data) and f".{extension}" not in OFFICE_TYPES:
+        return archive.read(content, data, read_embedded)
     if ooxml.is_ooxml(data):
         return ooxml.read(content, data, tools, read_embedded)
     text = decode_text(data)
@@ -67,7 +84,7 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
     if data.lstrip()[:5] == b"{\\rtf" or (extension == "doc" and not nested):
         # RTF, HTML and very old Word files are often named .doc.
         return legacy.read_by_conversion(content, data, "doc", tools, read_embedded)
-    if nested and extension in ooxml.RASTER:
+    if extension in ooxml.RASTER:
         return ooxml._read_image(data, content, tools, "")
     if text is not None:
         _read_text(content, text)
@@ -76,11 +93,13 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
         return
     content.add(raw_strings(data), "raw text")
     if nested:
-        content.problem("contains a file of a type that is only partly checked")
+        content.problem("contains a file of a type that is only partly checked "
+                        f"({type_label(extension)})")
     elif f".{extension}" in DOCUMENT_TYPES:
         raise Unreadable("corrupt file (content does not match any supported type)")
     else:
-        content.problem("partly binary file: only its readable text was checked")
+        content.problem("binary data: only its readable text was checked "
+                        f"({type_label(extension)})")
 
 
 def _read_text(content: Content, text: str) -> None:

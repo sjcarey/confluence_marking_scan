@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from functools import partial
@@ -61,7 +61,8 @@ def classify(patterns: Patterns, text: str, second_reading: str = "") -> Counter
 
 
 def check_file(path: str, extension: str, patterns: Patterns, tools: Tools,
-               first_only: bool = False) -> FileResult:
+               first_only: bool = False,
+               progress: Callable[[], None] = lambda: None) -> FileResult:
     """Read one file and look for markings. Only pattern names are returned."""
     started = time.monotonic()
     content = Content(partial(classify, patterns), first_only)
@@ -69,7 +70,7 @@ def check_file(path: str, extension: str, patterns: Patterns, tools: Tools,
         content.add(os.path.basename(path), "file name")
         with open(path, "rb") as f:
             data = f.read()
-        read_document(content, data, extension, tools)
+        read_document(content, data, extension, tools, progress)
     except MarkingFound:
         content.problem(STOPPED)
     except OSError as exc:
@@ -115,7 +116,8 @@ def _serve(pipe, patterns_path, tool_options: dict, first_only: bool) -> None:
             job = pipe.recv()
         except EOFError:
             return
-        pipe.send(check_file(*job, patterns, tools, first_only))
+        pipe.send(check_file(*job, patterns, tools, first_only,
+                             progress=lambda: pipe.send(None)))
 
 
 class Reader:
@@ -157,10 +159,22 @@ class Reader:
         return self._pipe
 
     def finish(self) -> FileResult:
-        """Wait for the result, but not beyond the file's deadline."""
+        """Wait for the result."""
+        while (result := self.receive()) is None:
+            pass
+        return result
+
+    def receive(self) -> FileResult | None:
+        """The result, or None if the process has just gone on to the next file of an archive.
+
+        Waits until the deadline at most, which counts anew for each file of an archive.
+        """
         try:
             if self._pipe.poll(max(0, self.deadline - time.monotonic())):
-                return self._pipe.recv()
+                result = self._pipe.recv()
+                if result is None:
+                    self.deadline = time.monotonic() + self.timeout
+                return result
             problem = f"stopped after {self.timeout:g} seconds (see --timeout)"
         except (EOFError, OSError):
             problem = "file could not be read (the reader crashed)"
@@ -220,7 +234,9 @@ def check_all(files: Iterable[tuple[int, str, str]], jobs: int, patterns_path,
                          max(0, next_deadline - time.monotonic()))
             now = time.monotonic()
             for reader in [r for r in busy if r.pipe in ready or r.deadline <= now]:
-                result = reader.finish()
+                result = reader.receive()
+                if result is None:
+                    continue
                 number = busy.pop(reader)
                 begin(reader)
                 yield number, result

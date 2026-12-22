@@ -43,7 +43,7 @@ affected files as incompletely checked, never as clean.
 | Program | Needed for | macOS (Homebrew) | Debian/Ubuntu |
 |---|---|---|---|
 | Tesseract | scanned PDF pages, images | `brew install tesseract` | `apt install tesseract-ocr` |
-| LibreOffice | `.doc`, `.ppt`, EMF/WMF images | `brew install --cask libreoffice` | `apt install libreoffice` |
+| LibreOffice | `.doc`, `.ppt`, `.xls`, `.rtf`, EMF/WMF images | `brew install --cask libreoffice` | `apt install libreoffice` |
 
 ## Scan a folder
 
@@ -63,7 +63,7 @@ or deleted. Useful options (`marking-scan scan --help` lists all):
 | `--temp-dir DIR` | where temporary copies of files being converted go |
 | `-j N`, `--jobs N` | how many files to read at once (default: one per CPU core, at most 8) |
 | `--all-markings` | check marked files to their end, not just to the first marking (slower) |
-| `--timeout SECONDS` | longest time for one file (default 1800) |
+| `--timeout SECONDS` | longest time for one file, or one file in an archive (default 1800) |
 
 Several files are read at once, each in its own process. The report lists them in the same order
 whatever `--jobs` is. One long file still takes as long as before, since its pages are not shared
@@ -80,13 +80,21 @@ checked beyond the first marking": the report does **not** list every marking in
 
 ### Which files are read
 
-- `.pdf`, `.doc`, `.docx`, `.ppt` and `.pptx` documents.
+- PDF files, and Word, PowerPoint and Excel files, old and new (`.doc`, `.docx`, `.ppt`, `.pptx`,
+  `.xls`, `.xlsx`, and their template and macro variants).
+- Every file in a `.zip` archive, and in archives inside it. It is read in memory, not unpacked to
+  the disk. The report has one entry for the archive, and `location` starts with the name of the
+  marked file in it. `--timeout` counts for each file inside. An archive that also holds files of
+  other types, such as videos, is reported as incompletely checked.
 - Text files: `.txt`, `.csv`, `.log`, `.md`, `.html`, `.xml`, `.rtf` and similar, and **any other
   file that turns out to be text**, whatever its name (scripts, configuration files, `README`).
   UTF-8, UTF-16 and Western 8-bit encodings are recognized. For HTML and XML, the text, the
   comments and the attributes are searched.
 - A file that starts as text and goes on as binary data, such as a FITS image, is searched for
   readable text and reported as incompletely checked.
+
+The small `~$name.docx` files that Office keeps while a document is open are not documents. They
+are listed as "Office lock file".
 
 ### Timing
 
@@ -189,7 +197,7 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   image in which it finds nothing is not flagged in Word and PowerPoint files.
 - Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
 - Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
-- Other file types, such as `.xlsx`, `.zip`, `.docm` or images attached on their own. They are
+- Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or images attached on their own. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely
   checked.
 
@@ -206,7 +214,7 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   LibreOffice, a separate program, runs with a temporary profile that disables macros, links and
   remote content. On macOS it also runs in a sandbox without network access. On other systems,
   disconnect the machine if you need that guarantee.
-- To convert a `.doc` or `.ppt`, a temporary copy is made and then removed. A crash or power cut
+- To convert a file such as a `.doc`, a temporary copy is made and then removed. A crash or power cut
   can leave a folder named `marking-scan-*` behind. `--temp-dir` controls where.
 
 ## Tests

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .manifest import FAILED, MANIFEST, STATUS, load_manifest, load_status, path_key, private_opener
-from .reader import SCANNED_TYPES, looks_scannable
+from .reader import SCANNED_TYPES, is_lock_file, looks_scannable
 from .worker import FileResult, check_all
 
 MARKED = "marked"
@@ -19,6 +19,7 @@ CLEARED = "likely cleared"
 NOTHING = "no marking found"
 INCOMPLETE = "could not read / incompletely checked"
 NOT_SCANNED = "not scanned (file type)"
+LOCK_FILE = "Office lock file, not a document"
 
 COLUMNS = ["file", "status", "matched_term", "match_kind", "location", "page_or_slide", "count",
            "notes", "page_title", "page_id", "attachment_title", "attachment_id", "version",
@@ -84,6 +85,8 @@ def find_files(folder: Path, skip: set[Path]) -> list[Item]:
             extension = path.suffix.lower()
             if not path.is_file():
                 items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
+            elif is_lock_file(name, _size(path)):
+                items.append(Item(relative(path), "other", LOCK_FILE))
             elif extension in SCANNED_TYPES or _sniff(path, extension):
                 items.append(Item(relative(path), "scan"))
             else:
@@ -192,7 +195,7 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
             elif status == INCOMPLETE:
                 summary.incomplete.append((item.path, "; ".join(result.problems)))
             elif status == NOT_SCANNED:
-                summary.other_types[_type_name(item.path)] += 1
+                summary.other_types[item.problem or _type_name(item.path)] += 1
             summary.files[status] += 1
             origin = item.row or by_file.get(path_key(item.path), {})
             for row in report_rows(item.path, status, result, origin):

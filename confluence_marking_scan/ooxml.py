@@ -15,7 +15,7 @@ from urllib.parse import unquote
 
 from lxml import etree
 
-from .content import Content, Unreadable, raw_strings
+from .content import Content, Unreadable, raw_strings, type_label
 from .external import ToolError, Tools
 
 MAX_PART = 500_000_000
@@ -27,12 +27,18 @@ IGNORED = {"rels", "odttf", "fntdata", "ttf", "psmdcp"}
 TEXT_ATTRIBUTES = {"descr", "title", "string", "alt", "tooltip"}
 JOINED = {"t", "delText"}  # runs that Word and PowerPoint split at random
 SEPARATE_PACKAGE_PARTS = ("slideLayouts", "slideMasters", "notesMasters", "handoutMasters")
+NAMED = {"sheet", "definedName", "table"}  # their "name" is visible in a spreadsheet
+PARAGRAPHS = {"p", "si", "is", "comment"}  # "is" and "comment" hold the text of one cell
+# Codes in a spreadsheet's print header: &C (centre), &"Arial,Bold", &12, &K00FF00 ...
+_HEADER_CODE = re.compile(r'&(?:"[^"]*"|K[0-9A-Fa-f]{6}|K\d\d[+-]\d{3}|\d+|[A-Za-z&])')
+_NUMBER = re.compile(r"[-+.\deE]+")
+CELL_BREAK = "\n;\n"  # patterns do not reach across a semicolon
 
 LABELS = [
     (r"word/document\d*\.xml", "body"),
     (r"word/header", "header"),
     (r"word/footer(?!notes)", "footer"),
-    (r"(word|ppt)/.*comment", "comments"),
+    (r"(word|ppt|xl)/.*comment", "comments"),
     (r"word/(footnotes|endnotes)", "footnotes/endnotes"),
     (r"ppt/slides/", "slide"),
     (r"ppt/notesSlides/", "speaker notes"),
@@ -89,11 +95,17 @@ def read(content: Content, data: bytes, tools: Tools,
         number = ";".join(map(str, slides.get(name, [])))
         if extension in ("xml", "vml", "svg"):
             try:
-                text = xml_text(part, tolerant=extension == "vml")
+                lines = xml_lines(part, tolerant=extension == "vml")
             except etree.XMLSyntaxError:
                 content.problem("a part of the file is corrupt (invalid XML)")
-                text = raw_strings(part)
-            content.add(text, _label(name), number)
+                lines = [raw_strings(part)]
+            text = "\n".join(lines)
+            if name.startswith("xl/"):
+                # Cells are stored in no useful order: a cell "No" before a cell "ITAR"
+                # is no clearance. The second reading finds a marking split over cells.
+                content.add(CELL_BREAK.join(lines), _label(name), number, text)
+            else:
+                content.add(text, _label(name), number)
         elif extension in RASTER:
             _read_image(part, content, tools, number)
         elif extension in VECTOR:
@@ -104,7 +116,8 @@ def read(content: Content, data: bytes, tools: Tools,
             content.add(raw_strings(part), "other part", number)
         else:
             content.add(raw_strings(part), "other part", number)
-            content.problem("contains media or an embedded item of a type that is not checked")
+            content.problem("contains media or an embedded item of a type that is not checked "
+                            f"({type_label(extension)})")
 
 
 def _extension(name: str) -> str:
@@ -144,16 +157,20 @@ def _read_vector(data: bytes, extension: str, content: Content, tools: Tools, nu
 
 
 def xml_text(data: bytes, tolerant: bool = False) -> str:
-    """All text in an XML part, one paragraph per line."""
+    return "\n".join(xml_lines(data, tolerant))
+
+
+def xml_lines(data: bytes, tolerant: bool = False) -> list[str]:
+    """All text in an XML part, by paragraph or spreadsheet cell."""
     parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False,
                              huge_tree=True, recover=tolerant, remove_comments=True,
                              remove_pis=True)
     root = etree.fromstring(data, parser)
     if root is None:
-        return ""
+        return []
     lines: list[str] = []
     _walk(root, lines)
-    return "\n".join(lines)
+    return lines
 
 
 def _name(element) -> str:
@@ -178,16 +195,18 @@ def _walk(root, lines: list[str]) -> None:
     for event, element in etree.iterwalk(root, events=("start", "end")):
         name = _name(element)
         if event == "end":
-            if name in ("p", "si"):
+            if name in PARAGRAPHS:
                 flush()
                 if len(buffers) > 1:
                     buffers.pop()
             continue
-        if name in ("p", "si"):
+        if name in PARAGRAPHS:
             buffers.append([])
         for key, value in element.attrib.items():
             if key.rpartition("}")[2].lower() in TEXT_ATTRIBUTES and value.strip():
                 lines.append(value)
+        if name in NAMED and element.get("name"):
+            lines.append(element.get("name"))
         if name == "lvlText":  # text of automatic numbering, e.g. "ITAR-%1"
             lines.extend(v for v in element.attrib.values() if v.strip())
         elif name in ("tab", "ptab"):
@@ -196,6 +215,11 @@ def _walk(root, lines: list[str]) -> None:
             buffers[-1].append("\n")
         elif name == "noBreakHyphen":
             buffers[-1].append("-")
+        elif name in ("oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader",
+                      "firstFooter"):
+            lines.append(_HEADER_CODE.sub(" ", element.text or ""))
+        elif name == "v" and _NUMBER.fullmatch(element.text or ""):
+            pass  # a number, or the position of a text that is read elsewhere
         elif element.text and name != "binData":
             if name in JOINED:
                 text = element.text

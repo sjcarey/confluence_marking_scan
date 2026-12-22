@@ -59,10 +59,11 @@ class Content:
         if message not in self.problems:
             self.problems.append(message)
 
-    def include(self, other: "Content", prefix: str, number: str = "") -> None:
+    def include(self, other: "Content", prefix: str, number: str = "",
+                problem_prefix: str = "") -> None:
         """Merge the content of an embedded document."""
         for message in other.problems:
-            self.problem(f"{prefix}: {message}")
+            self.problem(f"{problem_prefix or prefix}: {message}")
         for s in other.segments:
             inner = f"{prefix}: {s.location}" + (f" {s.number}" if s.number else "")
             self._append(replace(s, location=inner, number=number))
@@ -80,6 +81,11 @@ class Unreadable(Exception):
 
 
 PASSWORD = "password-protected"
+
+
+def type_label(extension: str) -> str:
+    """A file type for a problem message. An odd "extension" could be document text."""
+    return f".{extension}" if re.fullmatch("[a-z0-9]{1,8}", extension) else "unknown type"
 
 _SINGLE_BYTE = re.compile(rb"[\x20-\x7e\x91-\x97\xa0\t\r\n]{4,}")
 _TWO_BYTE = re.compile(rb"(?:[\x20-\x7e\xa0\xad\t\r\n]\x00|[\x10-\x15\x18-\x1d]\x20){4,}")
