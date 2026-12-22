@@ -21,7 +21,7 @@ def folder(tmp_path):
     (root / "sub" / "deeper" / "plain.PDF").write_bytes(pdf(HARMLESS))
     (root / "broken.pdf").write_bytes(b"nothing")
     (root / "old.doc").write_bytes(legacy_doc())
-    (root / "table.xlsx").write_bytes(b"x")
+    (root / "table.xlsx").write_bytes(b"PK\x03\x04\0\0")
     (root / "no_extension").write_bytes(pdf(MARKING))
     return root
 
@@ -156,10 +156,39 @@ def test_crash_is_reported_and_the_scan_goes_on(tmp_path):
 def test_reports_do_not_depend_on_jobs(folder, run_scan):
     for i in range(6):
         (folder / f"more{i}.docx").write_bytes(word(MARKING if i % 2 else HARMLESS))
-    one = run_scan(folder, "--jobs", 1)
+
+    def scan(jobs):
+        code, rows = run_scan(folder, "--jobs", jobs)
+        for row in rows:
+            row.pop("seconds")
+        return code, rows
+
+    one = scan(1)
     assert len({row["file"] for row in one[1]}) == 13
-    assert run_scan(folder, "--jobs", 4) == one
-    assert run_scan(folder, "--jobs", 50) == one  # more than there are files
+    assert scan(4) == one
+    assert scan(50) == one  # more than there are files
+
+
+def test_timing(folder, run_scan, capsys):
+    _, rows = run_scan(folder)
+    row = next(r for r in rows if r["file"] == "marked.docx")
+    assert int(row["size_bytes"]) == (folder / "marked.docx").stat().st_size
+    assert float(row["seconds"]) >= 0
+    assert next(r for r in rows if r["file"] == "table.xlsx")["seconds"] == ""
+    table = capsys.readouterr().out.split("Timing:")[1].split("Report:")[0]
+    assert ".docx" in table and "6 files took" in table
+    assert "marked" not in table and "plain" not in table  # no file names
+
+
+def test_all_markings_option(tmp_path, run_scan):
+    (tmp_path / "f").mkdir()
+    (tmp_path / "f" / "a.pdf").write_bytes(pdf(MARKING, "ITAR"))
+    _, first = run_scan(tmp_path / "f")
+    assert [r["page_or_slide"] for r in first] == ["1"]
+    assert first[0]["notes"] == "not checked beyond the first marking"
+    _, every = run_scan(tmp_path / "f", "--all-markings")
+    assert [r["page_or_slide"] for r in every] == ["1", "2"]
+    assert every[0]["notes"] == ""
 
 
 @pytest.mark.parametrize("jobs", ["0", "-1", "x"])

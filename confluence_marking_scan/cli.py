@@ -39,6 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="manifest linking files to pages (default: manifest.csv in the folder)")
     s.add_argument("-j", "--jobs", type=positive_int, default=DEFAULT_JOBS, metavar="N",
                    help=f"how many files to read at once (default here: {DEFAULT_JOBS})")
+    s.add_argument("--all-markings", action="store_true",
+                   help="check every file to its end, not just to its first marking (slower)")
     s.add_argument("--ocr-all-pages", action="store_true",
                    help="OCR every PDF page, not just those with images or drawings (slow)")
     s.add_argument("--ocr-language", default="eng", help="Tesseract language (default: eng)")
@@ -113,7 +115,7 @@ def run_scan(args) -> int:
     }
     try:
         summary = scan(args.folder, report, args.patterns, options, args.timeout, args.manifest,
-                       jobs=args.jobs)
+                       jobs=args.jobs, first_only=not args.all_markings)
     except (ManifestError, OSError) as exc:
         return fail(str(exc))
 
@@ -131,9 +133,26 @@ def run_scan(args) -> int:
         print("\nCould not read / incompletely checked:")
         for path, reason in summary.incomplete:
             print(f"  {printable(path)}: {printable(reason)}")
+    print_timing(summary, args.jobs)
     print(f"\nReport: {report}")
     print("A file without a marking can still be controlled. This result is not proof.")
     return 1 if summary.needs_attention else 0
+
+
+def print_timing(summary, jobs: int) -> None:
+    """Times by file type. No file names, so that this part can be shared."""
+    if not summary.timing:
+        return
+    from .scan import printable
+    print("\nTiming:")
+    print(f"  {'type':16} {'files':>7} {'MB':>9} {'total s':>9} {'mean s':>8} {'longest s':>10}")
+    for name, t in sorted(summary.timing.items(), key=lambda item: -item[1].seconds):
+        print(f"  {printable(name):16} {t.files:7} {t.bytes / 1e6:9.1f} {t.seconds:9.1f} "
+              f"{t.seconds / t.files:8.2f} {t.longest:10.1f}")
+    files = sum(t.files for t in summary.timing.values())
+    seconds = sum(t.seconds for t in summary.timing.values())
+    print(f"  {files} files took {summary.elapsed:.1f} s with up to {jobs} at once "
+          f"({seconds:.1f} s of reading in all)")
 
 
 def run_download(args) -> int:

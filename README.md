@@ -62,6 +62,7 @@ or deleted. Useful options (`marking-scan scan --help` lists all):
 | `--ocr-all-pages` | OCR every PDF page (slow, most thorough) |
 | `--temp-dir DIR` | where temporary copies of files being converted go |
 | `-j N`, `--jobs N` | how many files to read at once (default: one per CPU core, at most 8) |
+| `--all-markings` | check marked files to their end, not just to the first marking (slower) |
 | `--timeout SECONDS` | longest time for one file (default 1800) |
 
 Several files are read at once, each in its own process. The report lists them in the same order
@@ -71,6 +72,29 @@ reach the time limit.
 
 The exit code is 0 if nothing needs attention, 1 if a file is marked or incompletely checked, and
 2 if the scan could not run.
+
+A file is checked up to its first marking, since one is enough to treat it as controlled. Quick
+text is read before slow images, so a marked file often needs no OCR. Its `notes` then say "not
+checked beyond the first marking": the report does **not** list every marking in it. Use
+`--all-markings` for that, for example before removing markings from a file.
+
+### Which files are read
+
+- `.pdf`, `.doc`, `.docx`, `.ppt` and `.pptx` documents.
+- Text files: `.txt`, `.csv`, `.log`, `.md`, `.html`, `.xml`, `.rtf` and similar, and **any other
+  file that turns out to be text**, whatever its name (scripts, configuration files, `README`).
+  UTF-8, UTF-16 and Western 8-bit encodings are recognized. For HTML and XML, the text, the
+  comments and the attributes are searched.
+- A file that starts as text and goes on as binary data, such as a FITS image, is searched for
+  readable text and reported as incompletely checked.
+
+### Timing
+
+The scan ends with a table of times by file type. It has no file names, so it can be shared to
+plan a larger scan. `total s` is reading time summed over the parallel processes; the last line
+gives the time that really passed. The report has `size_bytes` and `seconds` for each file (repeated on
+each of its rows). Marked files stop early, so a folder with few markings takes longer than one
+with many. `--all-markings` measures the slowest case.
 
 ### Reading the report
 
@@ -82,7 +106,7 @@ There is one row for each term and place in a file, or a single row for a file w
 | `likely cleared` | only markings inside statements such as "does not contain export controlled information". Have a person check these. |
 | `no marking found` | everything the tool can read was read, and nothing matched |
 | `could not read / incompletely checked` | password-protected, corrupt, failed, or partly unchecked. `notes` says why. Have a person check these. |
-| `not scanned (file type)` | not a `.pdf`, `.doc`, `.docx`, `.ppt` or `.pptx` file |
+| `not scanned (file type)` | neither a document of a known type nor text |
 
 A marked file may also be incompletely checked; see its `notes`. `match_kind` tells a real
 `marking` from a `clearance statement` and a `cleared marking` inside one. `location` says where
@@ -164,6 +188,7 @@ server's certificate comes from your organization's own authority, add `--ca-bun
 - Handwriting, blurred, very small, slanted or artistic text in images. OCR makes mistakes, and an
   image in which it finds nothing is not flagged in Word and PowerPoint files.
 - Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
+- Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
 - Other file types, such as `.xlsx`, `.zip`, `.docm` or images attached on their own. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely
   checked.

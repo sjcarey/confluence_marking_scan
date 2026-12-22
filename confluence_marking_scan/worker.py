@@ -13,12 +13,14 @@ import signal
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
+from functools import partial
 from multiprocessing.connection import wait
 
-from .content import Content, Unreadable
+from .content import Content, MarkingFound, Unreadable
 from .external import Tools
 from .patterns import Hit, Patterns
 from .reader import read_document
@@ -36,41 +38,51 @@ class Finding:
 class FileResult:
     findings: list[Finding]
     problems: list[str]
+    seconds: float = 0.0
 
 
-def check_file(path: str, extension: str, patterns: Patterns, tools: Tools) -> FileResult:
+STOPPED = "not checked beyond the first marking"
+
+
+def classify(patterns: Patterns, text: str, second_reading: str = "") -> Counter:
+    hits = patterns.classify(text)
+    if second_reading:
+        # Trust the first reading for a term, unless the second finds more of it.
+        second = patterns.classify(second_reading)
+        first_total, second_total = Counter(), Counter()
+        for hit, count in hits.items():
+            first_total[hit.term] += count
+        for hit, count in second.items():
+            second_total[hit.term] += count
+        for hit, count in second.items():
+            if second_total[hit.term] > first_total[hit.term]:
+                hits[hit] = max(hits[hit], count)
+    return hits
+
+
+def check_file(path: str, extension: str, patterns: Patterns, tools: Tools,
+               first_only: bool = False) -> FileResult:
     """Read one file and look for markings. Only pattern names are returned."""
-    content = Content()
+    started = time.monotonic()
+    content = Content(partial(classify, patterns), first_only)
     try:
+        content.add(os.path.basename(path), "file name")
         with open(path, "rb") as f:
             data = f.read()
-        content = read_document(data, extension, tools)
+        read_document(content, data, extension, tools)
+    except MarkingFound:
+        content.problem(STOPPED)
     except OSError as exc:
         content.problem(f"file could not be opened ({type(exc).__name__})")
     except Unreadable as exc:
         content.problem(str(exc))
     except Exception as exc:
         content.problem(f"file could not be read ({type(exc).__name__})")
-    content.add(os.path.basename(path), "file name")
 
-    counts: dict[tuple[str, str, Hit], int] = {}
+    counts: Counter = Counter()
     for segment in content.segments:
-        hits = patterns.classify(segment.text)
-        if segment.second_reading:
-            # Trust the first reading for a term, unless the second finds more of it.
-            first_total: dict[str, int] = {}
-            for hit, count in hits.items():
-                first_total[hit.term] = first_total.get(hit.term, 0) + count
-            second = patterns.classify(segment.second_reading)
-            second_total: dict[str, int] = {}
-            for hit, count in second.items():
-                second_total[hit.term] = second_total.get(hit.term, 0) + count
-            for hit, count in second.items():
-                if second_total[hit.term] > first_total.get(hit.term, 0):
-                    hits[hit] = max(hits[hit], count)
-        for hit, count in hits.items():
-            key = (segment.location, segment.number, hit)
-            counts[key] = counts.get(key, 0) + count
+        for hit, count in segment.hits.items():
+            counts[segment.location, segment.number, hit] += count
     raw = "raw text of legacy file"
     elsewhere = {hit for location, _, hit in counts if location != raw}
     findings = [
@@ -78,7 +90,7 @@ def check_file(path: str, extension: str, patterns: Patterns, tools: Tools) -> F
         for (location, number, hit), count in counts.items()
         if location != raw or hit not in elsewhere
     ]
-    return FileResult(findings, content.problems)
+    return FileResult(findings, content.problems, time.monotonic() - started)
 
 
 def _block_network() -> None:
@@ -88,7 +100,7 @@ def _block_network() -> None:
     sys.addaudithook(hook)
 
 
-def _serve(pipe, patterns_path, tool_options: dict) -> None:
+def _serve(pipe, patterns_path, tool_options: dict, first_only: bool) -> None:
     if hasattr(os, "setsid"):
         os.setsid()  # so that a timeout also stops Tesseract and LibreOffice
     _block_network()
@@ -103,16 +115,18 @@ def _serve(pipe, patterns_path, tool_options: dict) -> None:
             job = pipe.recv()
         except EOFError:
             return
-        pipe.send(check_file(*job, patterns, tools))
+        pipe.send(check_file(*job, patterns, tools, first_only))
 
 
 class Reader:
     """Hands files to a worker process, and replaces it after a crash or timeout."""
 
-    def __init__(self, patterns_path, tool_options: dict, timeout: float):
+    def __init__(self, patterns_path, tool_options: dict, timeout: float,
+                 first_only: bool = False):
         self.patterns_path = patterns_path
         self.tool_options = tool_options
         self.timeout = timeout
+        self.first_only = first_only
         self._context = multiprocessing.get_context("spawn")
         self._process = None
 
@@ -132,7 +146,8 @@ class Reader:
 
     def begin(self, path: str, extension: str) -> None:
         """Hand over a file without waiting for its result."""
-        self.deadline = time.monotonic() + self.timeout
+        self._started = time.monotonic()
+        self.deadline = self._started + self.timeout
         with suppress(OSError):  # after a crash, finish() finds the pipe closed
             self._pipe.send((path, extension))
 
@@ -149,15 +164,16 @@ class Reader:
             problem = f"stopped after {self.timeout:g} seconds (see --timeout)"
         except (EOFError, OSError):
             problem = "file could not be read (the reader crashed)"
+        seconds = time.monotonic() - self._started
         self._stop()
         self._start()
-        return FileResult([], [problem])
+        return FileResult([], [problem], seconds)
 
     def _start(self) -> None:
         options = {**self.tool_options, "temp_dir": self._temporary.name}
         self._pipe, far_end = self._context.Pipe()
         self._process = self._context.Process(
-            target=_serve, args=(far_end, self.patterns_path, options), daemon=True)
+            target=_serve, args=(far_end, self.patterns_path, options, self.first_only), daemon=True)
         self._process.start()
         far_end.close()
 
@@ -175,7 +191,8 @@ class Reader:
 
 
 def check_all(files: Iterable[tuple[int, str, str]], jobs: int, patterns_path,
-              tool_options: dict, timeout: float) -> Iterator[tuple[int, FileResult]]:
+              tool_options: dict, timeout: float,
+              first_only: bool = False) -> Iterator[tuple[int, FileResult]]:
     """Check (number, path, extension) items, up to `jobs` at once.
 
     Yields each number with its result, in the order in which the files finish.
@@ -188,7 +205,8 @@ def check_all(files: Iterable[tuple[int, str, str]], jobs: int, patterns_path,
             item = next(files, None)
             if item is None:
                 return False
-            reader = reader or readers.enter_context(Reader(patterns_path, tool_options, timeout))
+            reader = reader or readers.enter_context(
+                Reader(patterns_path, tool_options, timeout, first_only))
             number, path, extension = item
             reader.begin(path, extension)
             busy[reader] = number

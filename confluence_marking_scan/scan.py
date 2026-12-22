@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import time
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ NOT_SCANNED = "not scanned (file type)"
 
 COLUMNS = ["file", "status", "matched_term", "match_kind", "location", "page_or_slide", "count",
            "notes", "page_title", "page_id", "attachment_title", "attachment_id", "version",
-           "is_current_version"]
+           "is_current_version", "size_bytes", "seconds"]
 
 
 @dataclass
@@ -33,11 +34,28 @@ class Item:
 
 
 @dataclass
+class Timing:
+    """Files of one type. The seconds are reading time, summed over parallel processes."""
+    files: int = 0
+    bytes: int = 0
+    seconds: float = 0.0
+    longest: float = 0.0
+
+    def add(self, size: int, seconds: float) -> None:
+        self.files += 1
+        self.bytes += size
+        self.seconds += seconds
+        self.longest = max(self.longest, seconds)
+
+
+@dataclass
 class Summary:
     files: Counter = field(default_factory=Counter)
     other_types: Counter = field(default_factory=Counter)
     marked: list[str] = field(default_factory=list)
     incomplete: list[tuple[str, str]] = field(default_factory=list)
+    timing: dict[str, Timing] = field(default_factory=dict)
+    elapsed: float = 0.0
 
     @property
     def needs_attention(self) -> bool:
@@ -66,19 +84,30 @@ def find_files(folder: Path, skip: set[Path]) -> list[Item]:
             extension = path.suffix.lower()
             if not path.is_file():
                 items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
-            elif extension in SCANNED_TYPES or (not extension and _sniff(path)):
+            elif extension in SCANNED_TYPES or _sniff(path, extension):
                 items.append(Item(relative(path), "scan"))
             else:
                 items.append(Item(relative(path), "other"))
     return items
 
 
-def _sniff(path: Path) -> bool:
+def _sniff(path: Path, extension: str) -> bool:
     try:
         with open(path, "rb") as f:
-            return looks_scannable(f.read(1024))
+            return looks_scannable(f.read(8192), extension)
     except OSError:
         return True  # so that it is reported as unreadable
+
+
+def _type_name(path: str) -> str:
+    return Path(path).suffix.lower() or "(no extension)"
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def file_status(result: FileResult) -> str:
@@ -98,7 +127,8 @@ def spreadsheet_safe(value) -> str:
 
 def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: dict,
          timeout: float = 1800, manifest: Path | None = None, say=print,
-         jobs: int = 1) -> Summary:
+         jobs: int = 1, first_only: bool = False) -> Summary:
+    began = time.monotonic()
     folder = folder.resolve()
     skip = {folder / STATUS}
     if manifest is None and (folder / MANIFEST).is_file():
@@ -139,7 +169,8 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
     # Files finish in any order. Early results wait here for their turn in the report.
     results: dict[int, FileResult] = {}
     with (open(partial, "x", newline="", encoding="utf-8-sig", opener=private_opener) as f,
-          closing(check_all(to_check(), jobs, patterns_path, tool_options, timeout)) as finished):
+          closing(check_all(to_check(), jobs, patterns_path, tool_options, timeout,
+                             first_only)) as finished):
         writer = csv.DictWriter(f, COLUMNS)
         writer.writeheader()
         for number, item in enumerate(items):
@@ -149,21 +180,26 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
                     results[done] = result
                 result = results.pop(number)
                 status = file_status(result)
+                size = _size(folder / item.path)
+                summary.timing.setdefault(_type_name(item.path), Timing()).add(size, result.seconds)
+                measured = {"size_bytes": size, "seconds": f"{result.seconds:.2f}"}
             else:
                 result = FileResult([], [item.problem] if item.problem else [])
                 status = INCOMPLETE if item.kind == "problem" else NOT_SCANNED
+                measured = {}
             if status == MARKED:
                 summary.marked.append(item.path)
             elif status == INCOMPLETE:
                 summary.incomplete.append((item.path, "; ".join(result.problems)))
             elif status == NOT_SCANNED:
-                summary.other_types[Path(item.path).suffix.lower() or "(no extension)"] += 1
+                summary.other_types[_type_name(item.path)] += 1
             summary.files[status] += 1
             origin = item.row or by_file.get(path_key(item.path), {})
             for row in report_rows(item.path, status, result, origin):
-                writer.writerow({k: spreadsheet_safe(v) for k, v in row.items()})
+                writer.writerow({k: spreadsheet_safe(v) for k, v in (row | measured).items()})
             f.flush()
     os.replace(partial, report)
+    summary.elapsed = time.monotonic() - began
     return summary
 
 

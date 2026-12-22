@@ -29,11 +29,12 @@ class Checked:
 @pytest.fixture
 def check(tmp_path):
     """Check one synthetic file in this process."""
-    def run(data, name, tesseract=find_tesseract(), libreoffice=None, **options):
+    def run(data, name, tesseract=find_tesseract(), libreoffice=None,
+            first_only=False, **options):
         path = tmp_path / name
         path.write_bytes(data)
         tools = Tools(tesseract, libreoffice, str(tmp_path), **options)
-        result = check_file(str(path), path.suffix, Patterns.load(), tools)
+        result = check_file(str(path), path.suffix, Patterns.load(), tools, first_only)
         assert path.read_bytes() == data
         return Checked(result)
     return run

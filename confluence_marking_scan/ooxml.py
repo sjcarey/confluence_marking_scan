@@ -52,8 +52,8 @@ def is_ooxml(data: bytes) -> bool:
     return data.startswith(b"PK")
 
 
-def read(data: bytes, tools: Tools, read_embedded: Callable[[bytes, str], Content]) -> Content:
-    content = Content()
+def read(content: Content, data: bytes, tools: Tools,
+         read_embedded: Callable[[bytes, str], Content]) -> None:
     try:
         package = zipfile.ZipFile(io.BytesIO(data))
         names = [i.filename for i in package.infolist() if not i.is_dir()]
@@ -77,8 +77,8 @@ def read(data: bytes, tools: Tools, read_embedded: Callable[[bytes, str], Conten
             return None
 
     slides = _slide_numbers(set(names), load)
-    for name in names:
-        extension = posixpath.basename(name).rpartition(".")[2].lower()  # also for ".rels"
+    for name in sorted(names, key=_slowness):
+        extension = _extension(name)
         if extension in IGNORED or name == "[Content_Types].xml":
             continue
         if name.startswith("docProps/thumbnail"):
@@ -105,7 +105,16 @@ def read(data: bytes, tools: Tools, read_embedded: Callable[[bytes, str], Conten
         else:
             content.add(raw_strings(part), "other part", number)
             content.problem("contains media or an embedded item of a type that is not checked")
-    return content
+
+
+def _extension(name: str) -> str:
+    return posixpath.basename(name).rpartition(".")[2].lower()  # also for ".rels"
+
+
+def _slowness(name: str) -> int:
+    """Text first, OCR last: a marking in the text can save the OCR."""
+    extension = _extension(name)
+    return 0 if extension in ("xml", "vml") else 2 if extension in RASTER | VECTOR else 1
 
 
 def _read_image(data: bytes, content: Content, tools: Tools, number: str) -> None:

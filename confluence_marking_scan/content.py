@@ -6,8 +6,11 @@ text from a document, because they are printed and written to the report.
 
 from __future__ import annotations
 
+import codecs
 import re
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from typing import Callable
 
 MAX_DEPTH = 4  # documents embedded in documents embedded in ...
 
@@ -19,16 +22,38 @@ class Segment:
     number: str = ""  # page or slide number
     # A second reading of the same image, used only for markings the first missed.
     second_reading: str = ""
+    hits: Counter = field(default_factory=Counter)
+
+
+class MarkingFound(BaseException):
+    """Ends the reading of a file at its first marking.
+
+    Not an Exception, so that code which survives damaged parts lets it through.
+    """
 
 
 @dataclass
 class Content:
+    """What was read so far. Text is classified as soon as it is added."""
+
+    classify: Callable[[str, str], Counter]
+    first_only: bool = False
     segments: list[Segment] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def add(self, text: str, location: str, number: str = "", second_reading: str = "") -> None:
         if text.strip() or second_reading.strip():
-            self.segments.append(Segment(text, location, number, second_reading))
+            hits = self.classify(text, second_reading)
+            self._append(Segment(text, location, number, second_reading, hits))
+
+    def _append(self, segment: Segment) -> None:
+        self.segments.append(segment)
+        if self.first_only and any(hit.kind == "marking" for hit in segment.hits):
+            raise MarkingFound
+
+    def new(self) -> "Content":
+        """Empty content for an embedded document."""
+        return Content(self.classify, self.first_only)
 
     def problem(self, message: str) -> None:
         if message not in self.problems:
@@ -36,11 +61,18 @@ class Content:
 
     def include(self, other: "Content", prefix: str, number: str = "") -> None:
         """Merge the content of an embedded document."""
-        for s in other.segments:
-            inner = f"{prefix}: {s.location}" + (f" {s.number}" if s.number else "")
-            self.add(s.text, inner, number, s.second_reading)
         for message in other.problems:
             self.problem(f"{prefix}: {message}")
+        for s in other.segments:
+            inner = f"{prefix}: {s.location}" + (f" {s.number}" if s.number else "")
+            self._append(replace(s, location=inner, number=number))
+
+    def include_copy(self, other: "Content") -> None:
+        """Merge the content of a converted copy of this same document."""
+        for message in other.problems:
+            self.problem(message)
+        for s in other.segments:
+            self._append(s)
 
 
 class Unreadable(Exception):
@@ -64,3 +96,36 @@ def raw_strings(data: bytes) -> str:
     )
     double = (m.group().decode("utf-16-le", "replace") for m in _TWO_BYTE.finditer(data))
     return "\n\n".join([*single, *double])
+
+
+_CONTROL = re.compile("[\x00-\x07\x0e-\x1a\x1c-\x1f\x7f\ufffd]")
+_BOMS = [(b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe\x00\x00", "utf-32"),
+         (b"\x00\x00\xfe\xff", "utf-32"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")]
+
+
+def decode_text(data: bytes) -> str | None:
+    """The text of a plain text file in any common encoding, or None for binary data.
+
+    `data` may be only the start of a file.
+    """
+    codec = next((codec for bom, codec in _BOMS if data.startswith(bom)), None)
+    if codec is None and b"\0" in data:
+        # Mostly English UTF-16 without a mark: every other byte is zero.
+        half = len(data) / 2
+        even, odd = data[0::2].count(0), data[1::2].count(0)
+        if odd > 0.6 * half and even < 0.05 * half:
+            codec = "utf-16-le"
+        elif even > 0.6 * half and odd < 0.05 * half:
+            codec = "utf-16-be"
+        else:
+            return None
+    if codec is None:
+        try:
+            text = codecs.getincrementaldecoder("utf-8")().decode(data)  # may end mid-letter
+        except UnicodeDecodeError:
+            # cp1252 leaves five bytes undefined; other 8-bit encodings use them.
+            text = data.decode("cp1252", "ignore")
+    else:
+        text = data.decode(codec, "replace")
+    # Compressed or numeric data is full of control characters.
+    return text if len(_CONTROL.findall(text)) <= 0.01 * len(text) + 1 else None

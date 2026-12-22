@@ -25,8 +25,8 @@ DRAWN_ANNOTATIONS = {"/Stamp", "/FreeText", "/Watermark", "/Ink", "/Screen", "/3
 ANNOTATION_TEXT = ("/Contents", "/Subj", "/T", "/TU", "/RC", "/V", "/Name")
 
 
-def read(data: bytes, tools: Tools, read_embedded: Callable[[bytes, str], Content]) -> Content:
-    content = Content()
+def read(content: Content, data: bytes, tools: Tools,
+         read_embedded: Callable[[bytes, str], Content]) -> None:
     try:
         document = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as exc:
@@ -38,19 +38,26 @@ def read(data: bytes, tools: Tools, read_embedded: Callable[[bytes, str], Conten
     if b"%%EOF" not in data[-4096:]:
         content.problem("PDF looks truncated, so pages may be missing")
 
-    drawn = _read_structure(data, content, read_embedded, len(document))
+    # Text first and OCR last: a marking in the text can save the OCR.
+    texts: dict[int, str] = {}
     for index in range(len(document)):
         try:
-            _read_page(document[index], index + 1, index in drawn, content, tools)
+            text = document[index].get_textpage().get_text_range()
+            content.add(text, "page text", str(index + 1))
+            texts[index] = text
         except Exception as exc:
             content.problem(f"page {index + 1} could not be read ({type(exc).__name__})")
-    return content
+    drawn = _read_structure(data, content, read_embedded, len(document))
+    for index, text in texts.items():
+        try:
+            _read_drawing(document[index], text, index + 1, index in drawn, content, tools)
+        except Exception as exc:
+            content.problem(f"page {index + 1} could not be read ({type(exc).__name__})")
 
 
-def _read_page(page, number: int, has_drawn_annotation: bool, content: Content, tools: Tools) -> None:
-    text = page.get_textpage().get_text_range()
-    content.add(text, "page text", str(number))
-
+def _read_drawing(page, text: str, number: int, has_drawn_annotation: bool, content: Content,
+                  tools: Tools) -> None:
+    """OCR what the page's text layer does not cover."""
     paths = 0
     images = False
     for item in page.get_objects(max_depth=15):
