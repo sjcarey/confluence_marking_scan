@@ -1,7 +1,8 @@
-"""Read files in a separate process.
+"""Read files in separate processes.
 
 A damaged file can crash or hang a document library. In its own process this
-costs one file, reported as unreadable, and not the whole scan.
+costs one file, reported as unreadable, and not the whole scan. Several such
+processes read several files at once.
 """
 
 from __future__ import annotations
@@ -11,7 +12,11 @@ import os
 import signal
 import sys
 import tempfile
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
+from multiprocessing.connection import wait
 
 from .content import Content, Unreadable
 from .external import Tools
@@ -122,9 +127,24 @@ class Reader:
         self._temporary.cleanup()
 
     def check(self, path: str, extension: str) -> FileResult:
-        try:
+        self.begin(path, extension)
+        return self.finish()
+
+    def begin(self, path: str, extension: str) -> None:
+        """Hand over a file without waiting for its result."""
+        self.deadline = time.monotonic() + self.timeout
+        with suppress(OSError):  # after a crash, finish() finds the pipe closed
             self._pipe.send((path, extension))
-            if self._pipe.poll(self.timeout):
+
+    @property
+    def pipe(self):
+        """Ready to read once the result is there or the process has died."""
+        return self._pipe
+
+    def finish(self) -> FileResult:
+        """Wait for the result, but not beyond the file's deadline."""
+        try:
+            if self._pipe.poll(max(0, self.deadline - time.monotonic())):
                 return self._pipe.recv()
             problem = f"stopped after {self.timeout:g} seconds (see --timeout)"
         except (EOFError, OSError):
@@ -152,3 +172,37 @@ class Reader:
                 pass
             self._process.kill()
         self._process.join()
+
+
+def check_all(files: Iterable[tuple[int, str, str]], jobs: int, patterns_path,
+              tool_options: dict, timeout: float) -> Iterator[tuple[int, FileResult]]:
+    """Check (number, path, extension) items, up to `jobs` at once.
+
+    Yields each number with its result, in the order in which the files finish.
+    A file is taken from `files` only when a process is free to read it.
+    """
+    files = iter(files)
+    busy: dict[Reader, int] = {}
+    with ExitStack() as readers:  # stops every process, also after Ctrl-C
+        def begin(reader: Reader | None) -> bool:
+            item = next(files, None)
+            if item is None:
+                return False
+            reader = reader or readers.enter_context(Reader(patterns_path, tool_options, timeout))
+            number, path, extension = item
+            reader.begin(path, extension)
+            busy[reader] = number
+            return True
+
+        while len(busy) < jobs and begin(None):
+            pass
+        while busy:
+            next_deadline = min(reader.deadline for reader in busy)
+            ready = wait([reader.pipe for reader in busy],
+                         max(0, next_deadline - time.monotonic()))
+            now = time.monotonic()
+            for reader in [r for r in busy if r.pipe in ready or r.deadline <= now]:
+                result = reader.finish()
+                number = busy.pop(reader)
+                begin(reader)
+                yield number, result

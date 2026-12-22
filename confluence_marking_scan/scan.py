@@ -5,12 +5,13 @@ from __future__ import annotations
 import csv
 import os
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .manifest import FAILED, MANIFEST, STATUS, load_manifest, load_status, path_key, private_opener
 from .reader import SCANNED_TYPES, looks_scannable
-from .worker import FileResult, Reader
+from .worker import FileResult, check_all
 
 MARKED = "marked"
 CLEARED = "likely cleared"
@@ -96,7 +97,8 @@ def spreadsheet_safe(value) -> str:
 
 
 def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: dict,
-         timeout: float = 1800, manifest: Path | None = None, say=print) -> Summary:
+         timeout: float = 1800, manifest: Path | None = None, say=print,
+         jobs: int = 1) -> Summary:
     folder = folder.resolve()
     skip = {folder / STATUS}
     if manifest is None and (folder / MANIFEST).is_file():
@@ -124,17 +126,28 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
     report.parent.mkdir(parents=True, exist_ok=True)
     partial = report.with_name(report.name + ".partial")
     total = sum(i.kind == "scan" for i in items)
-    done = 0
+
+    def to_check():
+        started = 0
+        for number, item in enumerate(items):
+            if item.kind == "scan":
+                started += 1
+                say(f"[{started}/{total}] {printable(item.path)}")
+                path = folder / item.path
+                yield number, str(path), path.suffix
+
+    # Files finish in any order. Early results wait here for their turn in the report.
+    results: dict[int, FileResult] = {}
     with (open(partial, "x", newline="", encoding="utf-8-sig", opener=private_opener) as f,
-          Reader(patterns_path, tool_options, timeout) as reader):
+          closing(check_all(to_check(), jobs, patterns_path, tool_options, timeout)) as finished):
         writer = csv.DictWriter(f, COLUMNS)
         writer.writeheader()
-        for item in items:
+        for number, item in enumerate(items):
             if item.kind == "scan":
-                done += 1
-                say(f"[{done}/{total}] {printable(item.path)}")
-                path = folder / item.path
-                result = reader.check(str(path), path.suffix)
+                while number not in results:
+                    done, result = next(finished)
+                    results[done] = result
+                result = results.pop(number)
                 status = file_status(result)
             else:
                 result = FileResult([], [item.problem] if item.problem else [])

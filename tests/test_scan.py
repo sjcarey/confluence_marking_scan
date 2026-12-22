@@ -9,7 +9,7 @@ from make import CLEARANCE, HARMLESS, MARKING, image, legacy_doc, pdf, slides, w
 
 from confluence_marking_scan import cli
 from confluence_marking_scan.patterns import Patterns
-from confluence_marking_scan.worker import Reader
+from confluence_marking_scan.worker import Reader, check_all
 
 
 @pytest.fixture
@@ -151,6 +151,55 @@ def test_crash_is_reported_and_the_scan_goes_on(tmp_path):
         reader._process.join()
         assert "crashed" in reader.check(str(b), ".docx").problems[0]
         assert reader.check(str(b), ".docx").findings
+
+
+def test_reports_do_not_depend_on_jobs(folder, run_scan):
+    for i in range(6):
+        (folder / f"more{i}.docx").write_bytes(word(MARKING if i % 2 else HARMLESS))
+    one = run_scan(folder, "--jobs", 1)
+    assert len({row["file"] for row in one[1]}) == 13
+    assert run_scan(folder, "--jobs", 4) == one
+    assert run_scan(folder, "--jobs", 50) == one  # more than there are files
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "x"])
+def test_jobs_must_be_positive(folder, jobs):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["scan", str(folder), "--jobs", jobs])
+    assert stop.value.code == 2
+
+
+def _slow_and_quick(tmp_path):
+    slow = tmp_path / "slow"
+    slow.write_text("#!/bin/sh\nsleep 60\n")
+    slow.chmod(0o700)
+    a = tmp_path / "a.pdf"
+    a.write_bytes(pdf("", picture=image("x")))
+    files = [(0, str(a), ".pdf")]
+    for i in range(1, 5):
+        b = tmp_path / f"b{i}.docx"
+        b.write_bytes(word(MARKING))
+        files.append((i, str(b), ".docx"))
+    return files, _options(tmp_path, str(slow))
+
+
+def test_slow_file_does_not_hold_up_the_others(tmp_path):
+    files, options = _slow_and_quick(tmp_path)
+    results = list(check_all(files, 2, None, options, timeout=8))
+    assert [number for number, _ in results] == [1, 2, 3, 4, 0]
+    assert all(result.findings for _, result in results[:-1])
+    assert "stopped after" in results[-1][1].problems[0]
+
+
+def test_stopping_early_stops_every_process(tmp_path):
+    import multiprocessing
+    files, options = _slow_and_quick(tmp_path)
+    checking = check_all(files, 3, None, options, timeout=60)
+    next(checking)
+    assert len(multiprocessing.active_children()) == 3
+    checking.close()
+    assert not multiprocessing.active_children()
+    assert not list(tmp_path.glob("marking-scan-*"))
 
 
 def test_worker_leaves_no_temporary_files(tmp_path):

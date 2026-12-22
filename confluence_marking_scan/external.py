@@ -68,7 +68,7 @@ class Tools:
         self.temp_dir = temp_dir
         self.ocr_all_pages = ocr_all_pages
         self.language = language
-        self._ocr_cache: dict[bytes, OcrText] = {}
+        self._ocr_cache: dict[tuple[bytes, int], OcrText] = {}
         self._has_osd: bool | None = None
 
     # --- OCR ---------------------------------------------------------------
@@ -77,7 +77,7 @@ class Tools:
         if not self.tesseract:
             raise ToolError(NO_TESSERACT)
         image = _flatten(image)
-        key = hashlib.sha256(repr(image.size).encode() + image.tobytes()).digest()
+        key = hashlib.sha256(repr(image.size).encode() + image.tobytes()).digest(), dpi
         if key not in self._ocr_cache:
             buffer = io.BytesIO()
             image.save(buffer, "PNG", compress_level=1)
@@ -133,8 +133,10 @@ class Tools:
     def _run_ocr(self, png: bytes, mode: str, dpi: int) -> str:
         command = [self.tesseract, "stdin", "stdout", "--psm", mode, "--dpi", str(dpi),
                    "-l", self.language]
+        # Some builds use several threads each, which slows down a parallel scan.
+        env = {"OMP_THREAD_LIMIT": "1", **os.environ}
         try:
-            done = subprocess.run(command, input=png, capture_output=True, timeout=600)
+            done = subprocess.run(command, input=png, capture_output=True, timeout=600, env=env)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ToolError(f"Tesseract failed ({type(exc).__name__})") from None
         if done.returncode:

@@ -12,6 +12,14 @@ from pathlib import Path
 from . import __version__
 
 TOKEN_VARIABLE = "CONFLUENCE_TOKEN"
+DEFAULT_JOBS = min(8, os.cpu_count() or 1)
+
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -29,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--patterns", type=Path, help="patterns file (default: the built-in one)")
     s.add_argument("--manifest", type=Path,
                    help="manifest linking files to pages (default: manifest.csv in the folder)")
+    s.add_argument("-j", "--jobs", type=positive_int, default=DEFAULT_JOBS, metavar="N",
+                   help=f"how many files to read at once (default here: {DEFAULT_JOBS})")
     s.add_argument("--ocr-all-pages", action="store_true",
                    help="OCR every PDF page, not just those with images or drawings (slow)")
     s.add_argument("--ocr-language", default="eng", help="Tesseract language (default: eng)")
@@ -102,7 +112,8 @@ def run_scan(args) -> int:
         "ocr_all_pages": args.ocr_all_pages, "language": args.ocr_language,
     }
     try:
-        summary = scan(args.folder, report, args.patterns, options, args.timeout, args.manifest)
+        summary = scan(args.folder, report, args.patterns, options, args.timeout, args.manifest,
+                       jobs=args.jobs)
     except (ManifestError, OSError) as exc:
         return fail(str(exc))
 

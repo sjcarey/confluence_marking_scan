@@ -61,7 +61,13 @@ or deleted. Useful options (`marking-scan scan --help` lists all):
 | `--manifest FILE` | a manifest, if it is not `manifest.csv` in the folder |
 | `--ocr-all-pages` | OCR every PDF page (slow, most thorough) |
 | `--temp-dir DIR` | where temporary copies of files being converted go |
+| `-j N`, `--jobs N` | how many files to read at once (default: one per CPU core, at most 8) |
 | `--timeout SECONDS` | longest time for one file (default 1800) |
+
+Several files are read at once, each in its own process. The report lists them in the same order
+whatever `--jobs` is. One long file still takes as long as before, since its pages are not shared
+out. Use a smaller number if the computer runs short of memory, or if files that used to finish
+reach the time limit.
 
 The exit code is 0 if nothing needs attention, 1 if a file is marked or incompletely checked, and
 2 if the scan could not run.
