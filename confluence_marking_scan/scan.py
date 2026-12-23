@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .manifest import FAILED, MANIFEST, STATUS, load_manifest, load_status, path_key, private_opener
-from .reader import SCANNED_TYPES, is_lock_file, looks_scannable
+from .reader import OLD_KEYNOTE_INDEX, SCANNED_TYPES, is_lock_file, looks_scannable
 from .worker import FileResult, check_all
 
 MARKED = "marked"
@@ -89,7 +89,8 @@ def find_files(folder: Path, skip: set[Path]) -> list[Item]:
                 items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
             elif is_lock_file(name, _size(path)):
                 items.append(Item(relative(path), "other", LOCK_FILE))
-            elif extension in SCANNED_TYPES or _sniff(path, extension):
+            elif (extension in SCANNED_TYPES or name.lower().endswith(OLD_KEYNOTE_INDEX)
+                  or _sniff(path, extension)):
                 items.append(Item(relative(path), "scan"))
             else:
                 items.append(Item(relative(path), "other"))

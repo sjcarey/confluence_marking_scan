@@ -83,6 +83,9 @@ checked beyond the first marking": the report does **not** list every marking in
 
 - PDF files, and Word, PowerPoint and Excel files, old and new (`.doc`, `.docx`, `.ppt`, `.pptx`,
   `.xls`, `.xlsx`, and their template and macro variants).
+- Apple Keynote presentations (`.key`), of all versions: slides, notes, slide masters, comments,
+  tables, and images. Neither Keynote nor LibreOffice is needed. A presentation can also be a
+  folder. Each file in it is then reported by itself, without slide numbers.
 - Every file in a `.zip` archive, and in archives inside it. It is read in memory, not unpacked to
   the disk. The report has one entry for the archive, and `location` starts with the name of the
   marked file in it. `--timeout` counts for each file inside. An archive that also holds files of
@@ -122,9 +125,9 @@ A file that is marked or needs review may also be incompletely checked; see its 
 `match_kind` tells a real `marking` from a `possible marking` (needs review), a `clearance
 statement` and a `cleared marking` inside one. `location` says where
 the match is, for example header, speaker notes, slide master, OCR or file name.
-`page_or_slide` is filled in for PDF and PowerPoint; Word files do not store page numbers. For a
-PDF it is the position of the page in the file, not the number printed on it, and `2;3` with
-"across a page break" means a marking that starts on page 2 and ends on page 3.
+`page_or_slide` is filled in for PDF, PowerPoint and the text of Keynote slides; Word files do not
+store page numbers. For a PDF it is the position of the page in the file, not the number printed on
+it, and `2;3` with "across a page break" means a marking that starts on page 2 and ends on page 3.
 
 The report and the console never show text from inside a document. They do show file names and,
 in the report, page titles, which can be sensitive themselves. A leading `'` in a cell stops
@@ -205,6 +208,8 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   format, such as a video titled "USML". Compressed data contains such letters by chance. These
   files are always reported as incompletely checked.
 - A marking split across two PDF pages with more than two lines of header or footer in between.
+- Keynote's format is not documented. The tool reads every string in it, and reports a file as
+  incompletely checked if it cannot make sense of a part or finds no slides.
 - Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
 - Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or images attached on their own. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely

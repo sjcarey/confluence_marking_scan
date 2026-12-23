@@ -6,7 +6,7 @@ import html
 import re
 from typing import Callable
 
-from . import archive, legacy, ooxml, pdf
+from . import archive, keynote, legacy, ooxml, pdf
 from .content import MAX_DEPTH, Content, MarkingFound, Unreadable, decode_text, raw_strings, type_label
 from .external import Tools
 
@@ -15,7 +15,11 @@ OFFICE_TYPES = (".doc", ".docx", ".docm", ".dotx", ".dotm", ".ppt", ".pptx", ".p
 DOCUMENT_TYPES = (".pdf", *OFFICE_TYPES, ".zip")
 # Read as text whatever they hold. Other files are, if they turn out to be text.
 TEXT_TYPES = (".txt", ".text", ".csv", ".tsv", ".log", ".md", ".rtf", ".htm", ".html", ".xml")
-SCANNED_TYPES = DOCUMENT_TYPES + TEXT_TYPES
+# A .key file can also be a cryptographic key. A presentation can be a folder of
+# .iwa files; before 2013, of one compressed XML file.
+KEYNOTE_TYPES = (".key", ".iwa")
+OLD_KEYNOTE_INDEX = ".apxl.gz"
+SCANNED_TYPES = DOCUMENT_TYPES + TEXT_TYPES + KEYNOTE_TYPES
 _TAG = re.compile(r"<[/?]?[A-Za-z][^<>]*>")
 
 
@@ -67,12 +71,18 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
           nested: bool) -> None:
     """`nested` is for parts of a document, unlike files on disk or in an archive."""
     if not data:
-        if not nested and f".{extension}" in DOCUMENT_TYPES:
+        if not nested and f".{extension}" in DOCUMENT_TYPES + KEYNOTE_TYPES:
             raise Unreadable("empty file")
         return  # an empty text file is not damaged
     # Content decides, not the name: files are often given the wrong extension.
     if data.startswith(legacy.OLE_MAGIC):
         return legacy.read_ole(content, data, tools, read_embedded)
+    if keynote.is_keynote(data, extension):
+        return keynote.read(content, data, tools, read_embedded)
+    if extension == "iwa":
+        return keynote.read_iwa(content, data)
+    if keynote.is_old_index(data):
+        return keynote.read_old_index(content, data)
     if archive.is_archive(data) and f".{extension}" not in OFFICE_TYPES:
         return archive.read(content, data, read_embedded)
     if ooxml.is_ooxml(data):
