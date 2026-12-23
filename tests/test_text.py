@@ -67,7 +67,7 @@ def test_html(check, body, expected):
 
 
 def test_binary_files_are_not_text(status):
-    for name, data in {"a.dat": NOISE, "b.gz": b"\x1f\x8b\x08" + NOISE, "c.png": image("ITAR"),
+    for name, data in {"a.dat": NOISE, "b.gz": b"\x1f\x8b\x08" + NOISE, "c.heic": NOISE,
                        "d.npy": bytes(5000)}.items():
         assert status(name, data) == NOT_SCANNED
 

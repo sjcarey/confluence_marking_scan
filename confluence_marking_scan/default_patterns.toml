@@ -12,6 +12,10 @@
 #   regex           use instead of "phrase" for a Python regular expression.
 #                   Use single quotes, so backslashes need no doubling.
 #   case_sensitive  true or false (default false)
+#   review_in_images  true for a term so short that text recognition can produce
+#                   it from another word ("NEAR" read as "N EAR"). Found in an
+#                   image with no other term or clearance statement in it, it is
+#                   reported as "needs review", not "marked" (default false)
 #
 # [[clearance]]  a statement that the file is NOT controlled
 #   name, regex, case_sensitive as above. In the regex, {marking} stands for one
@@ -72,6 +76,7 @@ phrase = "Arms Export Control Act"
 name = "EAR"
 regex = '\bEAR\b(?![\s-]+(?:PROTECT\w*|PLUGS?|MUFFS?|INFECTIONS?|CANALS?|DRUMS?|DEFENDERS?|PIECES?)\b)|\bE\.\s?A\.\s?R\b'
 case_sensitive = true
+review_in_images = true
 
 [[marking]]
 name = "EAR99"

@@ -21,7 +21,7 @@ def folder(tmp_path):
     (root / "sub" / "deeper" / "plain.PDF").write_bytes(pdf(HARMLESS))
     (root / "broken.pdf").write_bytes(b"nothing")
     (root / "old.doc").write_bytes(legacy_doc())
-    (root / "table.xlsx").write_bytes(b"PK\x03\x04\0\0")
+    (root / "movie.mp4").write_bytes(b"PK\x03\x04\0\0")
     (root / "no_extension").write_bytes(pdf(MARKING))
     return root
 
@@ -37,13 +37,13 @@ def test_report(folder, run_scan, capsys):
         "sub/deeper/plain.PDF": "no marking found",
         "broken.pdf": "could not read / incompletely checked",
         "old.doc": "could not read / incompletely checked",
-        "table.xlsx": "not scanned (file type)"}
+        "movie.mp4": "not scanned (file type)"}
     marked = next(r for r in rows if r["file"] == "no_extension")
     assert (marked["matched_term"], marked["page_or_slide"]) == ("export controlled", "1")
 
     output = capsys.readouterr().out
     assert "LibreOffice was not found" in output
-    assert ".xlsx (1)" in output
+    assert ".mp4 (1)" in output
     # No document text in the report or on the screen.
     assert "zebra" not in output + str(rows)
     assert "rabbit" not in output + str(rows)
@@ -174,7 +174,7 @@ def test_timing(folder, run_scan, capsys):
     row = next(r for r in rows if r["file"] == "marked.docx")
     assert int(row["size_bytes"]) == (folder / "marked.docx").stat().st_size
     assert float(row["seconds"]) >= 0
-    assert next(r for r in rows if r["file"] == "table.xlsx")["seconds"] == ""
+    assert next(r for r in rows if r["file"] == "movie.mp4")["seconds"] == ""
     table = capsys.readouterr().out.split("Timing:")[1].split("Report:")[0]
     assert ".docx" in table and "6 files took" in table
     assert "marked" not in table and "plain" not in table  # no file names
@@ -266,3 +266,14 @@ def test_patterns_stay_fast_on_long_text():
                  "ITAR, " * 20_000, "no any the data " * 20_000):
         Patterns.load().classify(text)
     assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize("data", [b"", b"plain text", pdf(HARMLESS)])
+def test_unfinished_download_is_incomplete(tmp_path, run_scan, data):
+    (tmp_path / "f").mkdir()
+    (tmp_path / "f" / "a.pdf.part").write_bytes(data)
+    for options in ([], ["--types", "images"]):
+        code, rows = run_scan(tmp_path / "f", *options)
+        assert code == 1
+        assert [(r["status"], r["notes"]) for r in rows] == [
+            ("could not read / incompletely checked", "unfinished download")]

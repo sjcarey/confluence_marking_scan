@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "confluence-marking-scan"
-version = "0.1.0"
 description = "Find export-control markings in files attached to a Confluence space"
+dynamic = ["version"]
 requires-python = ">=3.11"
 dependencies = [
     "lxml>=5",
@@ -24,6 +24,9 @@ marking-scan = "confluence_marking_scan.cli:main"
 
 [tool.setuptools]
 packages = ["confluence_marking_scan"]
+
+[tool.setuptools.dynamic]
+version = {attr = "confluence_marking_scan.__version__"}
 
 [tool.setuptools.package-data]
 confluence_marking_scan = ["default_patterns.toml"]

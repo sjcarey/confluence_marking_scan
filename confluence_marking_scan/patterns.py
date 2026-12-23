@@ -35,7 +35,7 @@ FILLER = (
     r"information|data|technical|technology|content|material|items?)\b){0,8}[\s\"'(]*"
 )
 
-_MARKING_KEYS = {"name", "phrase", "regex", "case_sensitive"}
+_MARKING_KEYS = {"name", "phrase", "regex", "case_sensitive", "review_in_images"}
 _CLEARANCE_KEYS = {"name", "regex", "case_sensitive"}
 _TOP_KEYS = {"marking", "clearance", "doubt_before", "doubt_after"}
 
@@ -47,7 +47,7 @@ class PatternError(ValueError):
 @dataclass(frozen=True)
 class Hit:
     term: str
-    kind: str  # "marking", "cleared marking" or "clearance statement"
+    kind: str  # "marking", "possible marking", "cleared marking" or "clearance statement"
 
 
 def normalize(text: str) -> str:
@@ -112,6 +112,9 @@ class Patterns:
         ]
         if not self.markings:
             raise PatternError("the file defines no [[marking]] entries")
+        # Terms so short that a misread word can look like them.
+        self.review_in_images = {
+            e["name"] for e in config["marking"] if e.get("review_in_images", False)}
         self.doubt_before = self._doubt(config, "doubt_before")
         self.doubt_after = self._doubt(config, "doubt_after")
 
@@ -141,7 +144,8 @@ class Patterns:
             raise PatternError(f"{where}: needs either a phrase or a regex")
         case_sensitive = entry.get("case_sensitive", False)
         source = entry.get("regex", entry.get("phrase"))
-        if not isinstance(case_sensitive, bool) or not isinstance(source, str):
+        if (not isinstance(case_sensitive, bool) or not isinstance(source, str)
+                or not isinstance(entry.get("review_in_images", False), bool)):
             raise PatternError(f"{where}: a setting has the wrong type")
         if "phrase" in entry:
             source = phrase_to_regex(source)

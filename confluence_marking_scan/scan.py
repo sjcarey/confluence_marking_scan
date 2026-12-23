@@ -11,14 +11,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .manifest import FAILED, MANIFEST, STATUS, load_manifest, load_status, path_key, private_opener
-from .reader import SCANNED_TYPES, looks_scannable
+from .reader import OLD_KEYNOTE_INDEX, SCANNED_TYPES, is_lock_file, looks_scannable
 from .worker import FileResult, check_all
 
 MARKED = "marked"
+REVIEW = "needs review"
 CLEARED = "likely cleared"
 NOTHING = "no marking found"
 INCOMPLETE = "could not read / incompletely checked"
 NOT_SCANNED = "not scanned (file type)"
+UNFINISHED = ".part"  # what the download calls a file until it is complete
+LOCK_FILE = "Office lock file, not a document"
 
 COLUMNS = ["file", "status", "matched_term", "match_kind", "location", "page_or_slide", "count",
            "notes", "page_title", "page_id", "attachment_title", "attachment_id", "version",
@@ -53,13 +56,15 @@ class Summary:
     files: Counter = field(default_factory=Counter)
     other_types: Counter = field(default_factory=Counter)
     marked: list[str] = field(default_factory=list)
+    review: list[tuple[str, str]] = field(default_factory=list)
     incomplete: list[tuple[str, str]] = field(default_factory=list)
     timing: dict[str, Timing] = field(default_factory=dict)
     elapsed: float = 0.0
+    left_out: int = 0  # files of other types than asked for
 
     @property
     def needs_attention(self) -> bool:
-        return bool(self.files[MARKED] or self.files[INCOMPLETE])
+        return bool(self.files[MARKED] or self.files[REVIEW] or self.files[INCOMPLETE])
 
 
 def find_files(folder: Path, skip: set[Path]) -> list[Item]:
@@ -84,7 +89,12 @@ def find_files(folder: Path, skip: set[Path]) -> list[Item]:
             extension = path.suffix.lower()
             if not path.is_file():
                 items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
-            elif extension in SCANNED_TYPES or _sniff(path, extension):
+            elif extension == UNFINISHED:
+                items.append(Item(relative(path), "problem", "unfinished download"))
+            elif is_lock_file(name, _size(path)):
+                items.append(Item(relative(path), "other", LOCK_FILE))
+            elif (extension in SCANNED_TYPES or name.lower().endswith(OLD_KEYNOTE_INDEX)
+                  or _sniff(path, extension)):
                 items.append(Item(relative(path), "scan"))
             else:
                 items.append(Item(relative(path), "other"))
@@ -114,6 +124,8 @@ def file_status(result: FileResult) -> str:
     kinds = {finding.hit.kind for finding in result.findings}
     if "marking" in kinds:
         return MARKED
+    if "possible marking" in kinds:
+        return REVIEW
     if result.problems:
         return INCOMPLETE
     return CLEARED if kinds else NOTHING
@@ -127,7 +139,7 @@ def spreadsheet_safe(value) -> str:
 
 def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: dict,
          timeout: float = 1800, manifest: Path | None = None, say=print,
-         jobs: int = 1, first_only: bool = False) -> Summary:
+         jobs: int = 1, first_only: bool = False, types: set[str] | None = None) -> Summary:
     began = time.monotonic()
     folder = folder.resolve()
     skip = {folder / STATUS}
@@ -147,12 +159,19 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
             if row["status"] == FAILED:
                 reason = f"not downloaded: {reason}"
             items.append(Item(name, "problem", reason, row))
+    left_out = 0
+    if types is not None:
+        # A folder that could not be opened may hold files of these types.
+        kept = [i for i in items if Path(i.path).suffix.lower() in types
+                or i.kind == "problem" and i.row is None]
+        left_out = len(items) - len(kept)
+        items = kept
     download = load_status(folder)
     if download is not None and download.get("complete") is not True:
         items.append(Item("(download)", "problem",
                           "the download did not finish, so attachments may be missing"))
 
-    summary = Summary()
+    summary = Summary(left_out=left_out)
     report.parent.mkdir(parents=True, exist_ok=True)
     partial = report.with_name(report.name + ".partial")
     total = sum(i.kind == "scan" for i in items)
@@ -189,10 +208,12 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
                 measured = {}
             if status == MARKED:
                 summary.marked.append(item.path)
+            elif status == REVIEW:
+                summary.review.append((item.path, "; ".join(result.problems)))
             elif status == INCOMPLETE:
                 summary.incomplete.append((item.path, "; ".join(result.problems)))
             elif status == NOT_SCANNED:
-                summary.other_types[_type_name(item.path)] += 1
+                summary.other_types[item.problem or _type_name(item.path)] += 1
             summary.files[status] += 1
             origin = item.row or by_file.get(path_key(item.path), {})
             for row in report_rows(item.path, status, result, origin):
@@ -213,7 +234,7 @@ def report_rows(path: str, status: str, result: FileResult, origin: dict):
     }
     if not result.findings:
         yield base
-    order = {"marking": 0, "clearance statement": 1, "cleared marking": 2}
+    order = {"marking": 0, "possible marking": 1, "clearance statement": 2, "cleared marking": 3}
     for finding in sorted(result.findings, key=lambda x: order[x.hit.kind]):
         yield {**base, "matched_term": finding.hit.term, "match_kind": finding.hit.kind,
                "location": finding.location, "page_or_slide": finding.number,

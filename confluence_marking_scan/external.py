@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageSequence
+from PIL import Image, ImageOps, ImageSequence
 
 LIBREOFFICE_PLACES = (
     "/Applications/LibreOffice.app/Contents/MacOS/soffice",
@@ -103,7 +103,7 @@ class Tools:
                         break
                     if frame.width < 40 or frame.height < 10:
                         continue  # bullets and icons cannot hold a legible marking
-                    frame = frame.copy()
+                    frame = ImageOps.exif_transpose(frame)  # cameras note how they were held
                     longest = max(frame.size)
                     if longest < 2000:  # Tesseract needs letters about 20 pixels high
                         factor = min(3, 4000 / longest)
@@ -115,9 +115,9 @@ class Tools:
         except ToolError:
             raise
         except Exception as exc:  # Pillow raises many types for damaged images
-            raise ToolError(f"an embedded image could not be read ({type(exc).__name__})") from None
+            raise ToolError(f"an image could not be read ({type(exc).__name__})") from None
         if frames > MAX_FRAMES:
-            raise ToolError(f"an embedded image has more than {MAX_FRAMES} frames")
+            raise ToolError(f"an image has more than {MAX_FRAMES} frames")
         return results
 
     def _osd(self) -> bool:

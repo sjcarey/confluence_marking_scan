@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+from collections import Counter
 from typing import Callable
 
 import pypdf
@@ -20,8 +21,11 @@ logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
 RENDER_DPI = 300
 MIN_DPI = 100
 MAX_PIXELS = 80_000_000
+LITTLE_TEXT = 50  # a page with fewer characters may be a scan
 MANY_PATHS = 10  # drawings may show letters as outlines instead of text
 DRAWN_ANNOTATIONS = {"/Stamp", "/FreeText", "/Watermark", "/Ink", "/Screen", "/3D", "/RichMedia"}
+BREAK_CHARACTERS = 400  # how much text to join on each side of a page break
+BREAK_LINES = 2  # headers, footers and page numbers that may come in between
 ANNOTATION_TEXT = ("/Contents", "/Subj", "/T", "/TU", "/RC", "/V", "/Name")
 
 
@@ -45,29 +49,71 @@ def read(content: Content, data: bytes, tools: Tools,
             text = document[index].get_textpage().get_text_range()
             content.add(text, "page text", str(index + 1))
             texts[index] = text
+            if index - 1 in texts:
+                _read_page_break(texts[index - 1], text, index, "page text", content)
         except Exception as exc:
             content.problem(f"page {index + 1} could not be read ({type(exc).__name__})")
     drawn = _read_structure(data, content, read_embedded, len(document))
-    for index, text in texts.items():
+    scanned: set[int] = set()
+    for index, text in list(texts.items()):
         try:
-            _read_drawing(document[index], text, index + 1, index in drawn, content, tools)
+            found = _read_drawing(document[index], text, index + 1, index in drawn, content, tools)
+            if len(text.strip()) < LITTLE_TEXT and found.strip():
+                texts[index] = f"{text}\n{found}"
+                scanned.add(index)
+            if index - 1 in texts and scanned & {index - 1, index}:
+                _read_page_break(texts[index - 1], texts[index], index, "page image (OCR)", content)
         except Exception as exc:
             content.problem(f"page {index + 1} could not be read ({type(exc).__name__})")
 
 
+def _read_page_break(before: str, after: str, number: int, location: str, content: Content) -> None:
+    """Find a marking that starts on page `number` and ends on the next one.
+
+    Only what neither page holds by itself is added. The last lines of a page and
+    the first of the next can be a footer and a header, so they are left out in turn.
+    """
+    ends = _shortened(before[-BREAK_CHARACTERS:], last=True)
+    starts = _shortened(after[:BREAK_CHARACTERS], last=False)
+    apart = {part: content.classify(part) for part in {*ends, *starts}}
+    for end in ends:
+        for start in starts:
+            joined = f"{end}\n{start}"
+            hits = content.classify(joined)
+            known = apart[end] + apart[start]
+            gained = Counter(hit.term for hit in hits.elements() if hit.kind != "clearance statement")
+            gained.subtract(hit.term for hit in known.elements() if hit.kind != "clearance statement")
+            across = Counter({hit: gained[hit.term] for hit in hits - known if gained[hit.term] > 0})
+            if across:
+                cleared = all(hit.kind == "cleared marking" for hit in across)
+                if cleared:
+                    across += Counter({hit: n for hit, n in (hits - known).items()
+                                       if hit.kind == "clearance statement"})
+                content.add_hits(across, joined, f"{location}, across a page break",
+                                 f"{number};{number + 1}")
+                return
+
+
+def _shortened(text: str, last: bool) -> list[str]:
+    """The text, and the text without its last (or first) line, two lines ..."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    kept = [lines[: len(lines) - n] if last else lines[n:] for n in range(BREAK_LINES + 1)]
+    return ["\n".join(part) for part in kept if part]
+
+
 def _read_drawing(page, text: str, number: int, has_drawn_annotation: bool, content: Content,
-                  tools: Tools) -> None:
-    """OCR what the page's text layer does not cover."""
+                  tools: Tools) -> str:
+    """OCR what the page's text layer does not cover. Returns the text found."""
     paths = 0
     images = False
     for item in page.get_objects(max_depth=15):
         images = images or item.type == pdfium_c.FPDF_PAGEOBJ_IMAGE
         paths += item.type == pdfium_c.FPDF_PAGEOBJ_PATH
-    little_text = len(text.strip()) < 50
+    little_text = len(text.strip()) < LITTLE_TEXT
     garbled = _garbled(text)
     if not (tools.ocr_all_pages or images or paths >= MANY_PATHS or little_text or garbled
             or has_drawn_annotation):
-        return
+        return ""
 
     if not garbled and not tools.ocr_all_pages:
         # The text layer was read above. Hide it so that OCR sees only the rest,
@@ -84,15 +130,16 @@ def _read_drawing(page, text: str, number: int, has_drawn_annotation: bool, cont
     image = page.render(scale=scale, may_draw_forms=False).to_pil().convert("L")
     darkest, lightest = image.getextrema()
     if lightest - darkest < 8:
-        return  # nothing is drawn on the page besides its text
+        return ""  # nothing is drawn on the page besides its text
     try:
         result = tools.ocr(image, round(scale * 72))
     except ToolError as exc:
         content.problem(str(exc))
-        return
-    content.add(result.text, "page image (OCR)", str(number), result.second_reading)
+        return ""
+    content.add(result.text, "page image (OCR)", str(number), result.second_reading, ocr=True)
     if images and not (text + result.text + result.second_reading).strip():
         content.problem(f"page {number} is an image in which OCR found no text")
+    return result.text
 
 
 def _garbled(text: str) -> bool:

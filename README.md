@@ -43,7 +43,7 @@ affected files as incompletely checked, never as clean.
 | Program | Needed for | macOS (Homebrew) | Debian/Ubuntu |
 |---|---|---|---|
 | Tesseract | scanned PDF pages, images | `brew install tesseract` | `apt install tesseract-ocr` |
-| LibreOffice | `.doc`, `.ppt`, EMF/WMF images | `brew install --cask libreoffice` | `apt install libreoffice` |
+| LibreOffice | `.doc`, `.ppt`, `.xls`, `.rtf`, EMF/WMF images | `brew install --cask libreoffice` | `apt install libreoffice` |
 
 ## Scan a folder
 
@@ -62,31 +62,47 @@ or deleted. Useful options (`marking-scan scan --help` lists all):
 | `--ocr-all-pages` | OCR every PDF page (slow, most thorough) |
 | `--temp-dir DIR` | where temporary copies of files being converted go |
 | `-j N`, `--jobs N` | how many files to read at once (default: one per CPU core, at most 8) |
+| `--types LIST` | scan only these file types, such as `images,key`; `images` stands for every image type. Other files are counted, but are not in the report |
 | `--all-markings` | check marked files to their end, not just to the first marking (slower) |
-| `--timeout SECONDS` | longest time for one file (default 1800) |
+| `--timeout SECONDS` | longest time for one file, or one file in an archive (default 1800) |
 
 Several files are read at once, each in its own process. The report lists them in the same order
 whatever `--jobs` is. One long file still takes as long as before, since its pages are not shared
 out. Use a smaller number if the computer runs short of memory, or if files that used to finish
 reach the time limit.
 
-The exit code is 0 if nothing needs attention, 1 if a file is marked or incompletely checked, and
-2 if the scan could not run.
+The exit code is 0 if nothing needs attention, 1 if a file is marked, needs review or is
+incompletely checked, and 2 if the scan could not run.
 
-A file is checked up to its first marking, since one is enough to treat it as controlled. Quick
+A file is checked up to the first piece of text with a marking (such as a slide, a page or an
+image), since one is enough to treat it as controlled. All terms in that piece are reported. Quick
 text is read before slow images, so a marked file often needs no OCR. Its `notes` then say "not
 checked beyond the first marking": the report does **not** list every marking in it. Use
 `--all-markings` for that, for example before removing markings from a file.
 
 ### Which files are read
 
-- `.pdf`, `.doc`, `.docx`, `.ppt` and `.pptx` documents.
+- PDF files, and Word, PowerPoint and Excel files, old and new (`.doc`, `.docx`, `.ppt`, `.pptx`,
+  `.xls`, `.xlsx`, and their template and macro variants).
+- Apple Keynote presentations (`.key`), of all versions: slides, notes, slide masters, comments,
+  tables, and images. Neither Keynote nor LibreOffice is needed. A presentation can also be a
+  folder. Each file in it is then reported by itself, without slide numbers.
+- Every file in a `.zip` archive, and in archives inside it. It is read in memory, not unpacked to
+  the disk. The report has one entry for the archive, and `location` starts with the name of the
+  marked file in it. `--timeout` counts for each file inside. An archive that also holds files of
+  other types, such as videos, is reported as incompletely checked.
+- Image files (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`, `.webp`, `.emf`, `.wmf`), with OCR. Text
+  stored beside the picture, such as a title or copyright notice, is searched too. An image without
+  legible text counts as `no marking found`.
 - Text files: `.txt`, `.csv`, `.log`, `.md`, `.html`, `.xml`, `.rtf` and similar, and **any other
   file that turns out to be text**, whatever its name (scripts, configuration files, `README`).
   UTF-8, UTF-16 and Western 8-bit encodings are recognized. For HTML and XML, the text, the
   comments and the attributes are searched.
 - A file that starts as text and goes on as binary data, such as a FITS image, is searched for
   readable text and reported as incompletely checked.
+
+The small `~$name.docx` files that Office keeps while a document is open are not documents. They
+are listed as "Office lock file".
 
 ### Timing
 
@@ -103,15 +119,19 @@ There is one row for each term and place in a file, or a single row for a file w
 | `status` | Meaning |
 |---|---|
 | `marked` | at least one marking that no clearance statement covers |
+| `needs review` | a short term such as "EAR" was recognized in an image, with nothing else in the image to support it. It can be a misread word ("NEAR" read as "N EAR"). Have a person look at the image. The rest of the file was read too. |
 | `likely cleared` | only markings inside statements such as "does not contain export controlled information". Have a person check these. |
 | `no marking found` | everything the tool can read was read, and nothing matched |
 | `could not read / incompletely checked` | password-protected, corrupt, failed, or partly unchecked. `notes` says why. Have a person check these. |
 | `not scanned (file type)` | neither a document of a known type nor text |
 
-A marked file may also be incompletely checked; see its `notes`. `match_kind` tells a real
-`marking` from a `clearance statement` and a `cleared marking` inside one. `location` says where
+A file that is marked or needs review may also be incompletely checked; see its `notes`.
+`match_kind` tells a real `marking` from a `possible marking` (needs review), a `clearance
+statement` and a `cleared marking` inside one. `location` says where
 the match is, for example header, speaker notes, slide master, OCR or file name.
-`page_or_slide` is filled in for PDF and PowerPoint; Word files do not store page numbers.
+`page_or_slide` is filled in for PDF, PowerPoint and the text of Keynote slides; Word files do not
+store page numbers. For a PDF it is the position of the page in the file, not the number printed on
+it, and `2;3` with "across a page break" means a marking that starts on page 2 and ends on page 3.
 
 The report and the console never show text from inside a document. They do show file names and,
 in the report, page titles, which can be sensitive themselves. A leading `'` in a cell stops
@@ -165,8 +185,20 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   page, attachment ID and version, and `scan` copies this to its report.
 - Run the same command again to continue after an interruption, retry failures, or fetch new
   versions. Complete files are not fetched again.
+- To fetch only certain files, add `--only LIST.csv`. The list has the columns of `manifest.csv`, so
+  that file, or a copy with some of its rows, can be used as it is. Only `file` (which may be
+  empty), `page_id`, `attachment_id` and `version` are needed. Every listed file is fetched unless
+  it is already in the folder, so of a whole manifest only the failures are tried again. The
+  results go into the folder's own `manifest.csv`, and its other rows stay as they are. Keep the
+  list outside the download folder, or `scan` will read it too.
+- A file must have the size that Confluence lists. Confluence can change JPEG photos when it sends
+  them, so a JPEG of another size is kept if it is complete. The manifest's `note` has the listed
+  size.
 - Failed downloads stay in the manifest, and `scan` reports them as incompletely checked. It also
   reports a download that did not finish.
+- A download can be stopped with Ctrl-C or `kill`. An unfinished file has a name ending in `.part`,
+  and is removed. After `kill -9` or a crash it stays until the same command is run again. `scan`
+  reports it as incompletely checked.
 
 ## Limits
 
@@ -185,11 +217,17 @@ server's certificate comes from your organization's own authority, add `--ca-bun
 **What the scan can miss**
 
 - Controlled content without a marking, and marking phrases missing from the patterns file.
-- Handwriting, blurred, very small, slanted or artistic text in images. OCR makes mistakes, and an
-  image in which it finds nothing is not flagged in Word and PowerPoint files.
+- Handwriting, blurred, very small, slanted, sideways or artistic text in images. OCR makes
+  mistakes, and an image in which it finds nothing is only flagged on a PDF page.
 - Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
+- A marking of fewer than 10 characters alone in the data of a video, sound or unsupported picture
+  format, such as a video titled "USML". Compressed data contains such letters by chance. These
+  files are always reported as incompletely checked.
+- A marking split across two PDF pages with more than two lines of header or footer in between.
+- Keynote's format is not documented. The tool reads every string in it, and reports a file as
+  incompletely checked if it cannot make sense of a part or finds no slides.
 - Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
-- Other file types, such as `.xlsx`, `.zip`, `.docm` or images attached on their own. They are
+- Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or `.heic` photos. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely
   checked.
 
@@ -206,7 +244,7 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   LibreOffice, a separate program, runs with a temporary profile that disables macros, links and
   remote content. On macOS it also runs in a sandbox without network access. On other systems,
   disconnect the machine if you need that guarantee.
-- To convert a `.doc` or `.ppt`, a temporary copy is made and then removed. A crash or power cut
+- To convert a file such as a `.doc`, a temporary copy is made and then removed. A crash or power cut
   can leave a folder named `marking-scan-*` behind. `--temp-dir` controls where.
 
 ## Tests

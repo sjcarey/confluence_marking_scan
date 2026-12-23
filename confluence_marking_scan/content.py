@@ -36,15 +36,21 @@ class MarkingFound(BaseException):
 class Content:
     """What was read so far. Text is classified as soon as it is added."""
 
-    classify: Callable[[str, str], Counter]
+    classify: Callable[..., Counter]  # (text, second_reading, ocr)
     first_only: bool = False
     segments: list[Segment] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
-    def add(self, text: str, location: str, number: str = "", second_reading: str = "") -> None:
+    def add(self, text: str, location: str, number: str = "", second_reading: str = "",
+            ocr: bool = False) -> None:
+        """`ocr` is for text recognized in an image, which can be misread."""
         if text.strip() or second_reading.strip():
-            hits = self.classify(text, second_reading)
+            hits = self.classify(text, second_reading, ocr)
             self._append(Segment(text, location, number, second_reading, hits))
+
+    def add_hits(self, hits: Counter, text: str, location: str, number: str = "") -> None:
+        """Add text that is already classified."""
+        self._append(Segment(text, location, number, hits=hits))
 
     def _append(self, segment: Segment) -> None:
         self.segments.append(segment)
@@ -59,10 +65,11 @@ class Content:
         if message not in self.problems:
             self.problems.append(message)
 
-    def include(self, other: "Content", prefix: str, number: str = "") -> None:
+    def include(self, other: "Content", prefix: str, number: str = "",
+                problem_prefix: str = "") -> None:
         """Merge the content of an embedded document."""
         for message in other.problems:
-            self.problem(f"{prefix}: {message}")
+            self.problem(f"{problem_prefix or prefix}: {message}")
         for s in other.segments:
             inner = f"{prefix}: {s.location}" + (f" {s.number}" if s.number else "")
             self._append(replace(s, location=inner, number=number))
@@ -81,18 +88,39 @@ class Unreadable(Exception):
 
 PASSWORD = "password-protected"
 
+
+def type_label(extension: str) -> str:
+    """A file type for a problem message. An odd "extension" could be document text."""
+    return f".{extension}" if re.fullmatch("[a-z0-9]{1,8}", extension) else "unknown type"
+
 _SINGLE_BYTE = re.compile(rb"[\x20-\x7e\x91-\x97\xa0\t\r\n]{4,}")
 _TWO_BYTE = re.compile(rb"(?:[\x20-\x7e\xa0\xad\t\r\n]\x00|[\x10-\x15\x18-\x1d]\x20){4,}")
 _PLAIN = re.compile(rb"[A-Za-z0-9 .,:;()/\-\t\r\n]+")
 
 
-def raw_strings(data: bytes) -> str:
-    """Readable runs of 8-bit and UTF-16 text in binary data."""
+# Sound, video and picture formats that are not read. Their data is compressed.
+MEDIA = {"mp4", "m4v", "mov", "qt", "avi", "wmv", "asf", "mpg", "mpeg", "mpe", "m2v", "m2ts", "mkv",
+         "webm", "flv", "f4v", "3gp", "3g2", "ogv", "swf",
+         "mp3", "m4a", "m4b", "aac", "wav", "wma", "aif", "aiff", "aifc", "au", "snd", "ogg", "oga",
+         "opus", "flac", "amr", "mid", "midi",
+         "wdp", "hdp", "jxr", "heic", "heif", "avif"}
+PICTURES = {"png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "dib", "tif", "tiff", "webp"}
+SHORTEST_IN_MEDIA = 10
+
+
+def raw_strings(data: bytes, extension: str = "") -> str:
+    """Readable runs of 8-bit and UTF-16 text in binary data.
+
+    Gigabytes of compressed data contain any four letters by chance, such as
+    "UsmL" between unreadable bytes. In media, such short runs are left out.
+    """
+    shortest = SHORTEST_IN_MEDIA if extension in MEDIA | PICTURES else 4
     single = (
         m.group().decode("cp1252", "replace")
         for m in _SINGLE_BYTE.finditer(data)
         # Short runs with odd characters are chance matches in compressed data.
-        if len(m.group()) >= 12 or _PLAIN.fullmatch(m.group())
+        if len(m.group()) >= 12
+        or len(m.group().strip()) >= shortest and _PLAIN.fullmatch(m.group())
     )
     double = (m.group().decode("utf-16-le", "replace") for m in _TWO_BYTE.finditer(data))
     return "\n\n".join([*single, *double])

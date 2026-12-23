@@ -14,6 +14,7 @@ scan-*.csv
 *.docx
 *.ppt
 *.pptx
+*.key
 
 # Secrets
 .env
