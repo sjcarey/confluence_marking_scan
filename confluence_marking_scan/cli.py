@@ -22,6 +22,20 @@ def positive_int(text: str) -> int:
     return value
 
 
+def file_types(text: str) -> set[str]:
+    from .reader import IMAGE_TYPES
+    types: set[str] = set()
+    for name in text.lower().split(","):
+        name = name.strip().lstrip(".")
+        if name == "images":
+            types.update(IMAGE_TYPES)
+        elif name.isalnum():
+            types.add(f".{name}")
+        else:
+            raise argparse.ArgumentTypeError("must be like images,key,pdf")
+    return types
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="marking-scan",
@@ -39,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="manifest linking files to pages (default: manifest.csv in the folder)")
     s.add_argument("-j", "--jobs", type=positive_int, default=DEFAULT_JOBS, metavar="N",
                    help=f"how many files to read at once (default here: {DEFAULT_JOBS})")
+    s.add_argument("--types", type=file_types, metavar="LIST",
+                   help="scan only files of these types, for example images,key,pdf "
+                        "(images stands for every image type)")
     s.add_argument("--all-markings", action="store_true",
                    help="check every file to its end, not just to its first marking (slower)")
     s.add_argument("--ocr-all-pages", action="store_true",
@@ -118,13 +135,16 @@ def run_scan(args) -> int:
     }
     try:
         summary = scan(args.folder, report, args.patterns, options, args.timeout, args.manifest,
-                       jobs=args.jobs, first_only=not args.all_markings)
+                       jobs=args.jobs, first_only=not args.all_markings, types=args.types)
     except (ManifestError, OSError) as exc:
         return fail(str(exc))
 
     print()
     for status in (MARKED, REVIEW, CLEARED, NOTHING, INCOMPLETE, NOT_SCANNED):
         print(f"{summary.files[status]:6}  {status}")
+    if summary.left_out:
+        print(f"\n{summary.left_out} files of other types were left out (--types). "
+              "They are not in the report.")
     if summary.other_types:
         kinds = ", ".join(f"{k} ({n})" for k, n in summary.other_types.most_common())
         print(f"\nFile types not scanned: {printable(kinds)}")

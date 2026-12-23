@@ -19,7 +19,8 @@ TEXT_TYPES = (".txt", ".text", ".csv", ".tsv", ".log", ".md", ".rtf", ".htm", ".
 # .iwa files; before 2013, of one compressed XML file.
 KEYNOTE_TYPES = (".key", ".iwa")
 OLD_KEYNOTE_INDEX = ".apxl.gz"
-SCANNED_TYPES = DOCUMENT_TYPES + TEXT_TYPES + KEYNOTE_TYPES
+IMAGE_TYPES = tuple(f".{extension}" for extension in sorted(ooxml.RASTER | ooxml.VECTOR))
+SCANNED_TYPES = DOCUMENT_TYPES + TEXT_TYPES + KEYNOTE_TYPES + IMAGE_TYPES
 _TAG = re.compile(r"<[/?]?[A-Za-z][^<>]*>")
 
 
@@ -71,7 +72,8 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
           nested: bool) -> None:
     """`nested` is for parts of a document, unlike files on disk or in an archive."""
     if not data:
-        if not nested and f".{extension}" in DOCUMENT_TYPES + KEYNOTE_TYPES:
+        if not nested and f".{extension}" in (
+                DOCUMENT_TYPES + KEYNOTE_TYPES + IMAGE_TYPES):
             raise Unreadable("empty file")
         return  # an empty text file is not damaged
     # Content decides, not the name: files are often given the wrong extension.
@@ -95,7 +97,11 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
         # RTF, HTML and very old Word files are often named .doc.
         return legacy.read_by_conversion(content, data, "doc", tools, read_embedded)
     if extension in ooxml.RASTER:
+        # Title, author, copyright and the like are stored beside the picture.
+        content.add(raw_strings(data, extension), "image properties")
         return ooxml._read_image(data, content, tools, "")
+    if extension in ooxml.VECTOR:
+        return ooxml._read_vector(data, extension, content, tools, "")
     if text is not None:
         _read_text(content, text)
         if not nested and f".{extension}" in DOCUMENT_TYPES:

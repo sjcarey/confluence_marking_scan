@@ -15,11 +15,11 @@ from urllib.parse import unquote
 
 from lxml import etree
 
+from .content import PICTURES as RASTER
 from .content import Content, Unreadable, raw_strings, type_label
 from .external import ToolError, Tools
 
 MAX_PART = 500_000_000
-RASTER = {"png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "dib", "tif", "tiff", "webp"}
 VECTOR = {"emf", "wmf", "emz", "wmz"}
 DOCUMENTS = {"docx", "docm", "dotx", "pptx", "pptm", "ppsx", "potx", "sldx", "xlsx", "xlsm",
              "doc", "ppt", "pdf"}

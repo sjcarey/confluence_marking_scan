@@ -59,6 +59,7 @@ class Summary:
     incomplete: list[tuple[str, str]] = field(default_factory=list)
     timing: dict[str, Timing] = field(default_factory=dict)
     elapsed: float = 0.0
+    left_out: int = 0  # files of other types than asked for
 
     @property
     def needs_attention(self) -> bool:
@@ -135,7 +136,7 @@ def spreadsheet_safe(value) -> str:
 
 def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: dict,
          timeout: float = 1800, manifest: Path | None = None, say=print,
-         jobs: int = 1, first_only: bool = False) -> Summary:
+         jobs: int = 1, first_only: bool = False, types: set[str] | None = None) -> Summary:
     began = time.monotonic()
     folder = folder.resolve()
     skip = {folder / STATUS}
@@ -155,12 +156,19 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
             if row["status"] == FAILED:
                 reason = f"not downloaded: {reason}"
             items.append(Item(name, "problem", reason, row))
+    left_out = 0
+    if types is not None:
+        # A folder that could not be opened may hold files of these types.
+        kept = [i for i in items if Path(i.path).suffix.lower() in types
+                or i.kind == "problem" and i.row is None]
+        left_out = len(items) - len(kept)
+        items = kept
     download = load_status(folder)
     if download is not None and download.get("complete") is not True:
         items.append(Item("(download)", "problem",
                           "the download did not finish, so attachments may be missing"))
 
-    summary = Summary()
+    summary = Summary(left_out=left_out)
     report.parent.mkdir(parents=True, exist_ok=True)
     partial = report.with_name(report.name + ".partial")
     total = sum(i.kind == "scan" for i in items)

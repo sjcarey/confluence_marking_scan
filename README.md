@@ -62,6 +62,7 @@ or deleted. Useful options (`marking-scan scan --help` lists all):
 | `--ocr-all-pages` | OCR every PDF page (slow, most thorough) |
 | `--temp-dir DIR` | where temporary copies of files being converted go |
 | `-j N`, `--jobs N` | how many files to read at once (default: one per CPU core, at most 8) |
+| `--types LIST` | scan only these file types, such as `images,key`; `images` stands for every image type. Other files are counted, but are not in the report |
 | `--all-markings` | check marked files to their end, not just to the first marking (slower) |
 | `--timeout SECONDS` | longest time for one file, or one file in an archive (default 1800) |
 
@@ -90,6 +91,9 @@ checked beyond the first marking": the report does **not** list every marking in
   the disk. The report has one entry for the archive, and `location` starts with the name of the
   marked file in it. `--timeout` counts for each file inside. An archive that also holds files of
   other types, such as videos, is reported as incompletely checked.
+- Image files (`.png`, `.jpg`, `.gif`, `.bmp`, `.tif`, `.webp`, `.emf`, `.wmf`), with OCR. Text
+  stored beside the picture, such as a title or copyright notice, is searched too. An image without
+  legible text counts as `no marking found`.
 - Text files: `.txt`, `.csv`, `.log`, `.md`, `.html`, `.xml`, `.rtf` and similar, and **any other
   file that turns out to be text**, whatever its name (scripts, configuration files, `README`).
   UTF-8, UTF-16 and Western 8-bit encodings are recognized. For HTML and XML, the text, the
@@ -207,8 +211,8 @@ server's certificate comes from your organization's own authority, add `--ca-bun
 **What the scan can miss**
 
 - Controlled content without a marking, and marking phrases missing from the patterns file.
-- Handwriting, blurred, very small, slanted or artistic text in images. OCR makes mistakes, and an
-  image in which it finds nothing is not flagged in Word and PowerPoint files.
+- Handwriting, blurred, very small, slanted, sideways or artistic text in images. OCR makes
+  mistakes, and an image in which it finds nothing is only flagged on a PDF page.
 - Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
 - A marking of fewer than 10 characters alone in the data of a video, sound or unsupported picture
   format, such as a video titled "USML". Compressed data contains such letters by chance. These
@@ -217,7 +221,7 @@ server's certificate comes from your organization's own authority, add `--ca-bun
 - Keynote's format is not documented. The tool reads every string in it, and reports a file as
   incompletely checked if it cannot make sense of a part or finds no slides.
 - Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
-- Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or images attached on their own. They are
+- Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or `.heic` photos. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely
   checked.
 

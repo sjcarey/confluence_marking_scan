@@ -5,6 +5,11 @@
 
 Versions 0.1.1 to 0.1.5 were numbered afterwards: their installed command still says 0.1.0.
 
+## 0.1.7 (2026-12-23)
+
+- Image files attached on their own are scanned, and photos are turned upright first.
+- `scan --types LIST` scans only some file types, such as `images,key`.
+
 ## 0.1.6 (2026-12-23)
 
 - `download --only LIST.csv` fetches only the files in a list, such as the failures in a manifest.

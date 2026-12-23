@@ -104,6 +104,7 @@ MEDIA = {"mp4", "m4v", "mov", "qt", "avi", "wmv", "asf", "mpg", "mpeg", "mpe", "
          "mp3", "m4a", "m4b", "aac", "wav", "wma", "aif", "aiff", "aifc", "au", "snd", "ogg", "oga",
          "opus", "flac", "amr", "mid", "midi",
          "wdp", "hdp", "jxr", "heic", "heif", "avif"}
+PICTURES = {"png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "dib", "tif", "tiff", "webp"}
 SHORTEST_IN_MEDIA = 10
 
 
@@ -113,7 +114,7 @@ def raw_strings(data: bytes, extension: str = "") -> str:
     Gigabytes of compressed data contain any four letters by chance, such as
     "UsmL" between unreadable bytes. In media, such short runs are left out.
     """
-    shortest = SHORTEST_IN_MEDIA if extension in MEDIA else 4
+    shortest = SHORTEST_IN_MEDIA if extension in MEDIA | PICTURES else 4
     single = (
         m.group().decode("cp1252", "replace")
         for m in _SINGLE_BYTE.finditer(data)
