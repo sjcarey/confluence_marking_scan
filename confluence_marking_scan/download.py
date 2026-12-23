@@ -107,7 +107,8 @@ class Client:
                 location = urljoin(url, response.headers.get("Location", ""))
                 response.close()
                 redirects += 1
-                if "login" in urlsplit(location).path.lower():
+                path = urlsplit(location).path.lower()
+                if "login" in path and "/download/" not in path:  # not a file named "login"
                     raise RequestFailed("the server asked for a login", 401)
                 if redirects > 5:
                     raise RequestFailed("too many redirects")
@@ -209,11 +210,13 @@ def version_url(link: str, version: int) -> str:
 
 
 def download(base_url: str, space: str, folder: Path, token: str, ca_bundle: Path | None = None,
-             allow_http: bool = False, say=print, sleep=time.sleep) -> int:
-    """Download everything. Returns the number of failures."""
+             allow_http: bool = False, only: Path | None = None, say=print,
+             sleep=time.sleep) -> int:
+    """Download everything, or what the list `only` names. Returns the number of failures."""
     if not re.fullmatch(r"~?[A-Za-z0-9._@-]+", space):
         raise DownloadError("the space key contains characters that are not allowed")
     client = Client(base_url, token, ca_bundle, allow_http, sleep)
+    wanted = _read_list(only) if only else None
 
     # A folder holds one space. Mixing two would make the manifest misleading.
     previous = load_status(folder)
@@ -237,17 +240,31 @@ def download(base_url: str, space: str, folder: Path, token: str, ca_bundle: Pat
 
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = folder / MANIFEST
-    write_status(folder, {**source, "complete": False})
+    if wanted is None or previous is None:
+        write_status(folder, {**source, "complete": False})
     rows: dict[tuple[str, str], dict] = {}
     if manifest.exists():
         try:
             for row in load_manifest(manifest):
-                if row["status"] == OK:  # failures are tried again
-                    rows[row["attachment_id"], row["version"]] = {**row, "is_current": "no"}
+                if wanted is not None:  # what is not in the list stays as it is
+                    rows[_key(row)] = row
+                elif row["status"] == OK:  # failures are tried again
+                    rows[_key(row)] = {**row, "is_current": "no"}
         except ManifestError as exc:
             raise DownloadError(str(exc)) from None
 
     job = _Job(client, folder, rows, say)
+    if wanted is not None:
+        try:
+            for page_id, page_rows in wanted.items():
+                job.listed(page_id, page_rows, space)
+        finally:
+            write_manifest(manifest, rows.values())
+        say(f"\n{len(wanted)} pages in the list, {job.new} files downloaded, "
+            f"{job.kept} already present, {job.failures} failures")
+        left = sum(row["status"] == FAILED for row in rows.values())
+        say(f"Manifest: {manifest} ({left} failures left in it)")
+        return job.failures
     try:
         for kind in ("page", "blogpost"):
             query = urlencode({"spaceKey": space, "type": kind, "limit": PAGE_SIZE})
@@ -264,6 +281,29 @@ def download(base_url: str, space: str, folder: Path, token: str, ca_bundle: Pat
     say(f"Manifest: {manifest}")
     say("Attachments on pages this account cannot view, and trashed ones, are not included.")
     return job.failures
+
+
+def _key(row: dict) -> tuple[str, str]:
+    """What identifies a row of the manifest. A page that could not be listed has one too."""
+    return row["attachment_id"] or f"page {row['page_id']}", row["version"]
+
+
+def _read_list(path: Path) -> dict[str, list[dict]]:
+    """The rows of a list in the form of the manifest, by page."""
+    try:
+        rows = load_manifest(path)
+    except ManifestError as exc:
+        raise DownloadError(str(exc)) from None
+    pages: dict[str, list[dict]] = {}
+    for number, row in enumerate(rows, 1):
+        if not row["page_id"].isdigit():
+            raise DownloadError(f"{path}: file number {number} has no valid page_id")
+        if row["version"] and not re.fullmatch(r"[1-9]\d*", row["version"]):
+            raise DownloadError(f"{path}: file number {number} has no valid version")
+        pages.setdefault(row["page_id"], []).append(row)
+    if not pages:
+        raise DownloadError(f"{path} lists no files")
+    return pages
 
 
 class _Job:
@@ -286,7 +326,46 @@ class _Job:
             self._fail({**about, "note": f"attachments of the page could not be listed: {exc}"},
                        (f"page {page_id}", ""))
 
-    def _attachment(self, attachment: dict, about: dict) -> None:
+    def listed(self, page_id: str, wanted: list[dict], space: str) -> None:
+        """Download the listed files of one page, with links and sizes asked for anew."""
+        try:
+            page = self.client.json(f"/rest/api/content/{page_id}?expand=space")
+            if (page.get("space") or {}).get("key", "").lower() != space.lower():
+                raise RequestFailed("the page is not in this space")
+            about = {"page_id": page_id, "page_title": page.get("title", ""),
+                     "page_type": page.get("type", "")}
+            link = f"/rest/api/content/{page_id}/child/attachment?" + urlencode(
+                {"limit": PAGE_SIZE, "expand": "version"})
+            found = {str(a.get("id", "")): a for a in self.client.listing(link)}
+        except RequestFailed as exc:
+            for row in wanted:
+                self._fail_listed(row, f"attachments of the page could not be listed: {exc}")
+            return
+
+        if any(not row["attachment_id"] for row in wanted):  # the page itself had failed
+            self.rows.pop((f"page {page_id}", ""), None)
+            for attachment in found.values():
+                self._attachment(attachment, about)
+            return
+        versions: dict[str, set[int]] = {}
+        for row in wanted:
+            if row["attachment_id"] not in found:
+                self._fail_listed(row, "the attachment is no longer on the page")
+            else:
+                versions.setdefault(row["attachment_id"], set()).add(int(row["version"] or 0))
+        for attachment_id, numbers in versions.items():
+            if 0 in numbers:  # its versions were unknown
+                self.rows.pop((attachment_id, ""), None)
+            self._attachment(found[attachment_id], about, None if 0 in numbers else numbers)
+
+    def _fail_listed(self, row: dict, reason: str) -> None:
+        old = self.rows.get(_key(row))
+        if old and old["status"] == OK and self._present(old):
+            self.kept += 1
+        else:
+            self._fail({**row, "file": "", "size": "", "sha256": "", "note": reason}, _key(row))
+
+    def _attachment(self, attachment: dict, about: dict, only: set[int] | None = None) -> None:
         extensions = attachment.get("extensions") or {}
         about = {**about, "attachment_id": str(attachment.get("id", "")),
                  "attachment_title": str(attachment.get("title", "")),
@@ -298,8 +377,9 @@ class _Job:
                        (about["attachment_id"], ""))
             return
         size = extensions.get("fileSize")
-        self._current_digest = ""
-        for version in range(current, 0, -1):
+        saved = self.rows.get((about["attachment_id"], str(current)), {})
+        self._current_digest = saved.get("sha256", "")
+        for version in sorted(only or range(1, current + 1), reverse=True):
             latest = version == current
             self._version({**about, "version": str(version), "is_current": "yes" if latest else "no"},
                           link if latest else version_url(link, version),
@@ -308,7 +388,7 @@ class _Job:
     def _version(self, row: dict, link: str, size: int | None) -> None:
         key = (row["attachment_id"], row["version"])
         old = self.rows.get(key)
-        if old and self._present(old):
+        if old and old["status"] == OK and self._present(old):
             self.rows[key] = {**old, "is_current": row["is_current"]}
             if row["is_current"] == "yes":
                 self._current_digest = old["sha256"]

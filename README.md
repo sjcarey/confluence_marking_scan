@@ -181,6 +181,12 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   page, attachment ID and version, and `scan` copies this to its report.
 - Run the same command again to continue after an interruption, retry failures, or fetch new
   versions. Complete files are not fetched again.
+- To fetch only certain files, add `--only LIST.csv`. The list has the columns of `manifest.csv`, so
+  that file, or a copy with some of its rows, can be used as it is. Only `file` (which may be
+  empty), `page_id`, `attachment_id` and `version` are needed. Every listed file is fetched unless
+  it is already in the folder, so of a whole manifest only the failures are tried again. The
+  results go into the folder's own `manifest.csv`, and its other rows stay as they are. Keep the
+  list outside the download folder, or `scan` will read it too.
 - Failed downloads stay in the manifest, and `scan` reports them as incompletely checked. It also
   reports a download that did not finish.
 

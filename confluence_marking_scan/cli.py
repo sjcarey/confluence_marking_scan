@@ -57,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("base_url", help="for example https://confluence.example.org")
     d.add_argument("space_key", help="the space's key, as shown in its address")
     d.add_argument("output", type=Path, help="local folder for the files and manifest")
+    d.add_argument("--only", type=Path, metavar="CSV",
+                   help="download only the files listed in this CSV file, which has the columns "
+                        "of manifest.csv; files already in the folder are skipped")
     d.add_argument("--ca-bundle", type=Path,
                    help="certificate file, if the server uses your organization's own CA")
     d.add_argument("--allow-http", action="store_true",
@@ -169,7 +172,8 @@ def run_download(args) -> int:
         return fail(f"{args.ca_bundle} is not a file")
     try:
         failures = download(args.base_url, args.space_key, args.output, token,
-                            ca_bundle=args.ca_bundle, allow_http=args.allow_http)
+                            ca_bundle=args.ca_bundle, allow_http=args.allow_http,
+                            only=args.only)
     except (DownloadError, OSError) as exc:
         return fail(str(exc))
     return 1 if failures else 0

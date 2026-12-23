@@ -51,6 +51,12 @@ class Confluence:
         if path == "/rest/api/content":
             return paged([{"id": i, "title": t} for i, t in self.pages[query["type"][0]]])
         parts = path.split("/")
+        if len(parts) == 5 and path.startswith("/rest/api/content/"):
+            for kind, pages in self.pages.items():
+                for i, title in pages:
+                    if i == parts[4]:
+                        return {"id": i, "title": title, "type": kind, "space": {"key": "TEST"}}
+            return {"id": "9", "space": {"key": "ELSE"}} if parts[4] == "9" else None
         if path.endswith("/child/attachment"):
             return paged([{
                 "id": i, "title": t, "version": {"number": max(v)},
@@ -117,8 +123,9 @@ def fetch(server, tmp_path, monkeypatch):
     monkeypatch.setattr(Client, "_wait", lambda self, attempt, after: None)
     folder = tmp_path / "out"
 
-    def run(space="TEST"):
-        code = cli.main(["download", server.url, space, str(folder)])
+    def run(space="TEST", only=None):
+        code = cli.main(["download", server.url, space, str(folder),
+                         *(["--only", str(only)] if only else [])])
         path = folder / "manifest.csv"
         rows = list(csv.DictReader(open(path, newline="", encoding="utf-8"))) if path.exists() else []
         return code, rows
@@ -272,3 +279,112 @@ def test_downloads_are_private(server, fetch):
     fetch()
     for path in [fetch.folder, *fetch.folder.rglob("*")]:
         assert Path(path).stat().st_mode & 0o077 == 0
+
+
+# --- Only the files in a list -------------------------------------------------------
+
+def write_list(path, rows, fields=None):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fields or list(rows[0]), extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def downloads(server):
+    return [(path, query) for _, path, query, _ in server.requests if path.startswith("/download")]
+
+
+@pytest.mark.parametrize("whole_manifest", [True, False])
+def test_only_the_failures_of_a_manifest_are_fetched(server, fetch, tmp_path, whole_manifest):
+    server.broken["/download/attachments/2/att20"] = [(403, b"")]
+    server.broken["/download/attachments/1/att10"] = [(403, b""), (403, b"")]  # versions 3 and 2
+    code, before = fetch()
+    assert code == 1
+    rows = before if whole_manifest else [r for r in before if r["status"] == "failed"]
+    server.requests.clear()
+    code, after = fetch(only=write_list(tmp_path / "list.csv", rows))
+    assert code == 0 and len(downloads(server)) == 3
+    assert not any(path == "/rest/api/content" for _, path, *_ in server.requests)
+    assert {r["status"] for r in after} == {"downloaded"} and len(after) == len(before)
+    current = {(r["attachment_id"], r["version"]): r["is_current"] for r in before}
+    assert current == {(r["attachment_id"], r["version"]): r["is_current"] for r in after}
+    assert json.loads((fetch.folder / "download_status.json").read_text())["complete"] is True
+
+
+def test_the_manifest_itself_can_be_the_list(server, fetch):
+    server.broken["/download/attachments/2/att20"] = [(403, b"")]
+    fetch()
+    code, rows = fetch(only=fetch.folder / "manifest.csv")
+    assert code == 0 and len(rows) == 9
+
+
+def test_rows_that_are_not_listed_stay(server, fetch, tmp_path, capsys):
+    server.broken["/download/attachments/2/att20"] = [(403, b""), (403, b"")]
+    server.broken["/download/attachments/2/att21"] = [(403, b"")]
+    _, before = fetch()
+    rows = [r for r in before if r["attachment_id"] == "att21"]
+    code, after = fetch(only=write_list(tmp_path / "list.csv", rows))
+    assert code == 0
+    assert [r["attachment_id"] for r in after if r["status"] == "failed"] == ["att20"]
+    assert "1 failures left" in capsys.readouterr().out
+    code, after = fetch(only=tmp_path / "list.csv")  # and once more, with nothing to do
+    assert code == 0 and len(after) == len(before)
+
+
+def test_list_with_the_needed_columns_and_a_new_folder(server, fetch, tmp_path, run_scan):
+    wanted = [{"file": "", "page_id": "1", "attachment_id": "att10", "version": "1"},
+              {"file": "", "page_id": "4", "attachment_id": "att40", "version": ""}]
+    code, rows = fetch(only=write_list(tmp_path / "list.csv", wanted))
+    assert code == 0
+    assert [(r["attachment_id"], r["version"], r["is_current"], r["page_title"]) for r in rows] == [
+        ("att10", "1", "no", "Home"), ("att40", "1", "yes", "News")]
+    assert (fetch.folder / rows[0]["file"]).read_bytes() == server.files["1"][0][2][1]
+    _, report = run_scan(fetch.folder)
+    assert any("did not finish" in r["notes"] for r in report)  # it is not the whole space
+
+
+def test_page_that_could_not_be_listed(server, fetch, tmp_path):
+    listing = "/rest/api/content/4/child/attachment"
+    server.broken[listing] = [(403, b""), (403, b"")]
+    _, rows = fetch()
+    failed = write_list(tmp_path / "list.csv", [r for r in rows if r["status"] == "failed"])
+    code, rows = fetch(only=failed)
+    assert code == 1 and [r["page_id"] for r in rows if r["status"] == "failed"] == ["4"]
+    code, rows = fetch(only=failed)
+    assert code == 0 and [r["status"] for r in rows if r["page_id"] == "4"] == ["downloaded"]
+
+
+def test_what_the_list_names_may_be_gone(server, fetch, tmp_path):
+    fetch()
+    wanted = [{"file": "", "page_id": "1", "attachment_id": "att99", "version": "1"},
+              {"file": "", "page_id": "1", "attachment_id": "att10", "version": "999999999"},
+              {"file": "", "page_id": "77", "attachment_id": "att10", "version": "1"},
+              {"file": "", "page_id": "9", "attachment_id": "att90", "version": "1"}]
+    code, rows = fetch(only=write_list(tmp_path / "list.csv", wanted))
+    notes = {r["attachment_id"]: r["note"] for r in rows if r["status"] == "failed"}
+    assert code == 1
+    assert notes["att99"] == "the attachment is no longer on the page"
+    assert "not in this space" in notes["att90"]
+    assert sum(r["status"] == "downloaded" for r in rows) == 9  # none was lost
+
+
+@pytest.mark.parametrize("text", [
+    "", "file,page_id\n", "page_id,version\n1,1\n", "file,page_id\nx,\n", "file,page_id\nx,../1\n",
+    "file,page_id,attachment_id,version\n,1,att10,two\n"])
+def test_unusable_lists(server, fetch, tmp_path, text):
+    path = tmp_path / "list.csv"
+    path.write_text(text)
+    assert fetch(only=path)[0] == 2
+    assert not server.requests and not fetch.folder.exists()
+
+
+def test_file_named_login_is_not_a_login_page(server, fetch):
+    server.files["2"].append(("att22", "login screen.png", {1: b"picture"}))
+    server.broken["/download/attachments/2/att22"] = [
+        (302, b"", {"Location": "/wiki/download/moved/login%20screen.png"})]
+    server.broken["/download/moved/login%20screen.png"] = [
+        (200, b"picture", {"Content-Type": "image/png"})]
+    code, rows = fetch()
+    assert code == 0
+    assert next(r for r in rows if r["attachment_id"] == "att22")["status"] == "downloaded"
