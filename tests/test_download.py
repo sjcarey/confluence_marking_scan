@@ -1,6 +1,7 @@
 """The download command against an imitation Confluence on this computer."""
 
 import csv
+import io
 import json
 import os
 import threading
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from make import MARKING, pdf, word
+from PIL import Image
 
 from confluence_marking_scan import cli
 from confluence_marking_scan.download import Client, DownloadError, safe_name, version_url
@@ -388,3 +390,40 @@ def test_file_named_login_is_not_a_login_page(server, fetch):
     code, rows = fetch()
     assert code == 0
     assert next(r for r in rows if r["attachment_id"] == "att22")["status"] == "downloaded"
+
+
+# --- Photos that the server changes ---------------------------------------------------
+
+def photo(quality):
+    out = io.BytesIO()
+    Image.effect_noise((400, 300), 60).convert("RGB").save(out, "JPEG", quality=quality)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("listed, sent", [(50, 95), (95, 50)])
+def test_complete_photo_of_another_size_is_kept(server, fetch, listed, sent):
+    listed, sent = photo(listed), photo(sent)
+    server.files["2"].append(("att25", "a.jpg", {1: listed}))
+    server.broken["/download/attachments/2/att25"] = [(200, sent, {"Content-Type": "image/jpeg"})]
+    code, rows = fetch()
+    row = next(r for r in rows if r["attachment_id"] == "att25")
+    assert code == 0 and row["status"] == "downloaded" and int(row["size"]) == len(sent)
+    assert row["note"] == f"complete JPEG, but the server lists {len(listed)} bytes"
+    assert (fetch.folder / row["file"]).read_bytes() == sent
+    server.requests.clear()
+    code, rows = fetch(only=fetch.folder / "manifest.csv")  # it is not fetched again
+    assert code == 0 and not downloads(server)
+
+
+@pytest.mark.parametrize("kept", [0.3, 0.9, 0.99])
+def test_photo_that_is_cut_off_is_rejected(server, fetch, kept):
+    whole = photo(90)
+    server.files["2"].append(("att25", "a.jpg", {1: whole}))
+    server.broken["/download/attachments/2/att25"] = [
+        (200, whole[:int(kept * len(whole))], {"Content-Type": "image/jpeg"})]
+    code, rows = fetch()
+    row = next(r for r in rows if r["attachment_id"] == "att25")
+    assert code == 1 and row["note"] == "the file arrived with the wrong size"
+    assert not list((fetch.folder / "2").glob("att25*"))
+    code, _ = fetch(only=fetch.folder / "manifest.csv")
+    assert code == 0

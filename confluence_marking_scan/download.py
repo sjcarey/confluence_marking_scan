@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
+from PIL import Image
 
 from .manifest import (FAILED, MANIFEST, OK, ManifestError, load_manifest, load_status,
                        private_opener, write_manifest, write_status)
@@ -153,8 +154,11 @@ class Client:
             yield from page["results"]
             link = (page.get("_links") or {}).get("next")
 
-    def save(self, url: str, target: Path, expected_size: int | None) -> tuple[int, str]:
-        """Stream to a .part file, check it, then give it its final name."""
+    def save(self, url: str, target: Path, listed_size: int | None) -> tuple[int, str, str]:
+        """Stream to a .part file, check it, then give it its final name.
+
+        Returns the size, the digest and a note for the manifest.
+        """
         partial = target.with_name(target.name + ".part")
         for attempt in range(RETRIES + 1):
             try:
@@ -169,12 +173,16 @@ class Client:
                             digest.update(chunk)
                             size += len(chunk)
                     length = response.headers.get("Content-Length", "")
-                    if length.isdigit() and "Content-Encoding" not in response.headers:
-                        expected_size = int(length) if expected_size is None else expected_size
-                if expected_size is not None and size != expected_size:
-                    raise RequestFailed("the file arrived with the wrong size")
+                    if (length.isdigit() and "Content-Encoding" not in response.headers
+                            and size != int(length)):
+                        raise RequestFailed("the file arrived with the wrong size")
+                note = ""
+                if listed_size is not None and size != listed_size:
+                    if not is_complete_jpeg(partial):
+                        raise RequestFailed("the file arrived with the wrong size")
+                    note = f"complete JPEG, but the server lists {listed_size} bytes"
                 partial.replace(target)
-                return size, digest.hexdigest()
+                return size, digest.hexdigest(), note
             except requests.RequestException as exc:  # the connection broke midway
                 if attempt >= RETRIES:
                     raise RequestFailed(f"the transfer broke off ({type(exc).__name__})") from None
@@ -182,6 +190,16 @@ class Client:
             finally:
                 partial.unlink(missing_ok=True)
         raise AssertionError("unreachable")
+
+
+def is_complete_jpeg(path: Path) -> bool:
+    """Confluence can change a photo when it sends it, but not the size it lists."""
+    try:
+        with Image.open(path, formats=["JPEG"]) as image:
+            image.load()  # fails if the end is missing
+        return True
+    except Exception:  # Pillow raises many types for damaged images
+        return False
 
 
 def safe_name(title: str, limit: int = 120) -> str:
@@ -401,7 +419,7 @@ class _Job:
         target.parent.mkdir(exist_ok=True, mode=0o700)
         self.say(f"page {row['page_id']}: {printable(row['attachment_title'])} (version {row['version']})")
         try:
-            received, digest = self.client.save(self.client.url(link), target, size)
+            received, digest, note = self.client.save(self.client.url(link), target, size)
         except RequestFailed as exc:
             if exc.status == 404 and row["is_current"] == "no":
                 reason = "this older version is no longer on the server (HTTP status 404)"
@@ -409,7 +427,6 @@ class _Job:
                 reason = str(exc)
             self._fail({**row, "note": reason}, key)
             return
-        note = ""
         if row["is_current"] == "yes":
             self._current_digest = digest
         elif digest == self._current_digest:

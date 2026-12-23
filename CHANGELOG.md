@@ -5,6 +5,11 @@
 
 Versions 0.1.1 to 0.1.5 were numbered afterwards: their installed command still says 0.1.0.
 
+## 0.1.8 (2026-12-23)
+
+- A complete JPEG is kept when the server sends another size than it lists, with a note in the
+  manifest. Confluence can change photos when it sends them. Cut-off files are still rejected.
+
 ## 0.1.7 (2026-12-23)
 
 - Image files attached on their own are scanned, and photos are turned upright first.

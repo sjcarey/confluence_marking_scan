@@ -191,6 +191,9 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   it is already in the folder, so of a whole manifest only the failures are tried again. The
   results go into the folder's own `manifest.csv`, and its other rows stay as they are. Keep the
   list outside the download folder, or `scan` will read it too.
+- A file must have the size that Confluence lists. Confluence can change JPEG photos when it sends
+  them, so a JPEG of another size is kept if it is complete. The manifest's `note` has the listed
+  size.
 - Failed downloads stay in the manifest, and `scan` reports them as incompletely checked. It also
   reports a download that did not finish.
 
