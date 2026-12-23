@@ -196,6 +196,9 @@ server's certificate comes from your organization's own authority, add `--ca-bun
   size.
 - Failed downloads stay in the manifest, and `scan` reports them as incompletely checked. It also
   reports a download that did not finish.
+- A download can be stopped with Ctrl-C or `kill`. An unfinished file has a name ending in `.part`,
+  and is removed. After `kill -9` or a crash it stays until the same command is run again. `scan`
+  reports it as incompletely checked.
 
 ## Limits
 

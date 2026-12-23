@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import tempfile
 from datetime import datetime
@@ -84,9 +85,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _stop(*_) -> None:
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Clean up after "kill" and a closed terminal too. "nohup" ignores the latter, and that stays.
+    ends = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    ends = [end for end in ends if signal.getsignal(end) == signal.SIG_DFL]
     try:
+        for end in ends:
+            signal.signal(end, _stop)
         if args.command == "scan":
             return run_scan(args)
         if args.command == "download":
@@ -95,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nInterrupted. The result is incomplete.", file=sys.stderr)
         return 130
+    finally:
+        for end in ends:
+            signal.signal(end, signal.SIG_DFL)
 
 
 def fail(message: str) -> int:

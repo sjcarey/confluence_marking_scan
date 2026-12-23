@@ -5,6 +5,11 @@
 
 Versions 0.1.1 to 0.1.5 were numbered afterwards: their installed command still says 0.1.0.
 
+## 0.1.9 (2026-12-23)
+
+- Stopping with `kill`, or by closing the terminal window, cleans up as Ctrl-C does.
+- `scan` reports files ending in `.part`, which are unfinished downloads, as incompletely checked.
+
 ## 0.1.8 (2026-12-23)
 
 - A complete JPEG is kept when the server sends another size than it lists, with a note in the

@@ -20,6 +20,7 @@ CLEARED = "likely cleared"
 NOTHING = "no marking found"
 INCOMPLETE = "could not read / incompletely checked"
 NOT_SCANNED = "not scanned (file type)"
+UNFINISHED = ".part"  # what the download calls a file until it is complete
 LOCK_FILE = "Office lock file, not a document"
 
 COLUMNS = ["file", "status", "matched_term", "match_kind", "location", "page_or_slide", "count",
@@ -88,6 +89,8 @@ def find_files(folder: Path, skip: set[Path]) -> list[Item]:
             extension = path.suffix.lower()
             if not path.is_file():
                 items.append(Item(relative(path), "problem", "not a regular file, or a broken link"))
+            elif extension == UNFINISHED:
+                items.append(Item(relative(path), "problem", "unfinished download"))
             elif is_lock_file(name, _size(path)):
                 items.append(Item(relative(path), "other", LOCK_FILE))
             elif (extension in SCANNED_TYPES or name.lower().endswith(OLD_KEYNOTE_INDEX)

@@ -266,3 +266,14 @@ def test_patterns_stay_fast_on_long_text():
                  "ITAR, " * 20_000, "no any the data " * 20_000):
         Patterns.load().classify(text)
     assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize("data", [b"", b"plain text", pdf(HARMLESS)])
+def test_unfinished_download_is_incomplete(tmp_path, run_scan, data):
+    (tmp_path / "f").mkdir()
+    (tmp_path / "f" / "a.pdf.part").write_bytes(data)
+    for options in ([], ["--types", "images"]):
+        code, rows = run_scan(tmp_path / "f", *options)
+        assert code == 1
+        assert [(r["status"], r["notes"]) for r in rows] == [
+            ("could not read / incompletely checked", "unfinished download")]
