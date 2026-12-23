@@ -91,7 +91,7 @@ def _read(content: Content, data: bytes, extension: str, tools: Tools, read_embe
         if not nested and f".{extension}" in DOCUMENT_TYPES:
             raise Unreadable("corrupt file (plain text, not the type its name says)")
         return
-    content.add(raw_strings(data), "raw text")
+    content.add(raw_strings(data, extension), "raw text")
     if nested:
         content.problem("contains a file of a type that is only partly checked "
                         f"({type_label(extension)})")

@@ -44,7 +44,7 @@ class FileResult:
 STOPPED = "not checked beyond the first marking"
 
 
-def classify(patterns: Patterns, text: str, second_reading: str = "") -> Counter:
+def classify(patterns: Patterns, text: str, second_reading: str = "", ocr: bool = False) -> Counter:
     hits = patterns.classify(text)
     if second_reading:
         # Trust the first reading for a term, unless the second finds more of it.
@@ -57,6 +57,9 @@ def classify(patterns: Patterns, text: str, second_reading: str = "") -> Counter
         for hit, count in second.items():
             if second_total[hit.term] > first_total[hit.term]:
                 hits[hit] = max(hits[hit], count)
+    if ocr and all(hit.kind == "marking" and hit.term in patterns.review_in_images for hit in hits):
+        # Nothing else in the image supports it, so a person has to look.
+        return Counter({Hit(hit.term, "possible marking"): count for hit, count in hits.items()})
     return hits
 
 

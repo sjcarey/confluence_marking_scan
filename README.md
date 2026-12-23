@@ -70,10 +70,11 @@ whatever `--jobs` is. One long file still takes as long as before, since its pag
 out. Use a smaller number if the computer runs short of memory, or if files that used to finish
 reach the time limit.
 
-The exit code is 0 if nothing needs attention, 1 if a file is marked or incompletely checked, and
-2 if the scan could not run.
+The exit code is 0 if nothing needs attention, 1 if a file is marked, needs review or is
+incompletely checked, and 2 if the scan could not run.
 
-A file is checked up to its first marking, since one is enough to treat it as controlled. Quick
+A file is checked up to the first piece of text with a marking (such as a slide, a page or an
+image), since one is enough to treat it as controlled. All terms in that piece are reported. Quick
 text is read before slow images, so a marked file often needs no OCR. Its `notes` then say "not
 checked beyond the first marking": the report does **not** list every marking in it. Use
 `--all-markings` for that, for example before removing markings from a file.
@@ -111,15 +112,19 @@ There is one row for each term and place in a file, or a single row for a file w
 | `status` | Meaning |
 |---|---|
 | `marked` | at least one marking that no clearance statement covers |
+| `needs review` | a short term such as "EAR" was recognized in an image, with nothing else in the image to support it. It can be a misread word ("NEAR" read as "N EAR"). Have a person look at the image. The rest of the file was read too. |
 | `likely cleared` | only markings inside statements such as "does not contain export controlled information". Have a person check these. |
 | `no marking found` | everything the tool can read was read, and nothing matched |
 | `could not read / incompletely checked` | password-protected, corrupt, failed, or partly unchecked. `notes` says why. Have a person check these. |
 | `not scanned (file type)` | neither a document of a known type nor text |
 
-A marked file may also be incompletely checked; see its `notes`. `match_kind` tells a real
-`marking` from a `clearance statement` and a `cleared marking` inside one. `location` says where
+A file that is marked or needs review may also be incompletely checked; see its `notes`.
+`match_kind` tells a real `marking` from a `possible marking` (needs review), a `clearance
+statement` and a `cleared marking` inside one. `location` says where
 the match is, for example header, speaker notes, slide master, OCR or file name.
-`page_or_slide` is filled in for PDF and PowerPoint; Word files do not store page numbers.
+`page_or_slide` is filled in for PDF and PowerPoint; Word files do not store page numbers. For a
+PDF it is the position of the page in the file, not the number printed on it, and `2;3` with
+"across a page break" means a marking that starts on page 2 and ends on page 3.
 
 The report and the console never show text from inside a document. They do show file names and,
 in the report, page titles, which can be sensitive themselves. A leading `'` in a cell stops
@@ -196,6 +201,10 @@ server's certificate comes from your organization's own authority, add `--ca-bun
 - Handwriting, blurred, very small, slanted or artistic text in images. OCR makes mistakes, and an
   image in which it finds nothing is not flagged in Word and PowerPoint files.
 - Text drawn as outlines on a PDF page that has few other drawings. `--ocr-all-pages` covers it.
+- A marking of fewer than 10 characters alone in the data of a video, sound or unsupported picture
+  format, such as a video titled "USML". Compressed data contains such letters by chance. These
+  files are always reported as incompletely checked.
+- A marking split across two PDF pages with more than two lines of header or footer in between.
 - Encoded text inside a text file, such as base64 attachments in a saved e-mail (`.eml`).
 - Other file types, such as `.tar`, `.gz`, `.7z`, `.odt` or images attached on their own. They are
   listed, not searched. Audio, video and unusual embedded objects make a file incompletely

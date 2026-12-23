@@ -86,7 +86,7 @@ def run_scan(args) -> int:
     from .external import find_libreoffice, find_tesseract
     from .manifest import ManifestError
     from .patterns import PatternError, Patterns
-    from .scan import CLEARED, INCOMPLETE, MARKED, NOT_SCANNED, NOTHING, printable, scan
+    from .scan import CLEARED, INCOMPLETE, MARKED, NOT_SCANNED, NOTHING, REVIEW, printable, scan
 
     if not args.folder.is_dir():
         return fail(f"{args.folder} is not a folder")
@@ -120,7 +120,7 @@ def run_scan(args) -> int:
         return fail(str(exc))
 
     print()
-    for status in (MARKED, CLEARED, NOTHING, INCOMPLETE, NOT_SCANNED):
+    for status in (MARKED, REVIEW, CLEARED, NOTHING, INCOMPLETE, NOT_SCANNED):
         print(f"{summary.files[status]:6}  {status}")
     if summary.other_types:
         kinds = ", ".join(f"{k} ({n})" for k, n in summary.other_types.most_common())
@@ -129,6 +129,10 @@ def run_scan(args) -> int:
         print("\nMarked:")
         for path in summary.marked:
             print(f"  {printable(path)}")
+    if summary.review:
+        print("\nNeeds review (a short term was recognized in an image; look at the image):")
+        for path, reason in summary.review:
+            print(f"  {printable(path)}" + (f" (also: {printable(reason)})" if reason else ""))
     if summary.incomplete:
         print("\nCould not read / incompletely checked:")
         for path, reason in summary.incomplete:

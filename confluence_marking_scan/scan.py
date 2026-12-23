@@ -15,6 +15,7 @@ from .reader import SCANNED_TYPES, is_lock_file, looks_scannable
 from .worker import FileResult, check_all
 
 MARKED = "marked"
+REVIEW = "needs review"
 CLEARED = "likely cleared"
 NOTHING = "no marking found"
 INCOMPLETE = "could not read / incompletely checked"
@@ -54,13 +55,14 @@ class Summary:
     files: Counter = field(default_factory=Counter)
     other_types: Counter = field(default_factory=Counter)
     marked: list[str] = field(default_factory=list)
+    review: list[tuple[str, str]] = field(default_factory=list)
     incomplete: list[tuple[str, str]] = field(default_factory=list)
     timing: dict[str, Timing] = field(default_factory=dict)
     elapsed: float = 0.0
 
     @property
     def needs_attention(self) -> bool:
-        return bool(self.files[MARKED] or self.files[INCOMPLETE])
+        return bool(self.files[MARKED] or self.files[REVIEW] or self.files[INCOMPLETE])
 
 
 def find_files(folder: Path, skip: set[Path]) -> list[Item]:
@@ -117,6 +119,8 @@ def file_status(result: FileResult) -> str:
     kinds = {finding.hit.kind for finding in result.findings}
     if "marking" in kinds:
         return MARKED
+    if "possible marking" in kinds:
+        return REVIEW
     if result.problems:
         return INCOMPLETE
     return CLEARED if kinds else NOTHING
@@ -192,6 +196,8 @@ def scan(folder: Path, report: Path, patterns_path: Path | None, tool_options: d
                 measured = {}
             if status == MARKED:
                 summary.marked.append(item.path)
+            elif status == REVIEW:
+                summary.review.append((item.path, "; ".join(result.problems)))
             elif status == INCOMPLETE:
                 summary.incomplete.append((item.path, "; ".join(result.problems)))
             elif status == NOT_SCANNED:
@@ -216,7 +222,7 @@ def report_rows(path: str, status: str, result: FileResult, origin: dict):
     }
     if not result.findings:
         yield base
-    order = {"marking": 0, "clearance statement": 1, "cleared marking": 2}
+    order = {"marking": 0, "possible marking": 1, "clearance statement": 2, "cleared marking": 3}
     for finding in sorted(result.findings, key=lambda x: order[x.hit.kind]):
         yield {**base, "matched_term": finding.hit.term, "match_kind": finding.hit.kind,
                "location": finding.location, "page_or_slide": finding.number,

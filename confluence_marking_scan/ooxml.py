@@ -115,7 +115,7 @@ def read(content: Content, data: bytes, tools: Tools,
         elif "/printerSettings/" in name or name.endswith("vbaProject.bin"):
             content.add(raw_strings(part), "other part", number)
         else:
-            content.add(raw_strings(part), "other part", number)
+            content.add(raw_strings(part, extension), "other part", number)
             content.problem("contains media or an embedded item of a type that is not checked "
                             f"({type_label(extension)})")
 
@@ -133,7 +133,7 @@ def _slowness(name: str) -> int:
 def _read_image(data: bytes, content: Content, tools: Tools, number: str) -> None:
     try:
         for result in tools.ocr_file(data):
-            content.add(result.text, "image (OCR)", number, result.second_reading)
+            content.add(result.text, "image (OCR)", number, result.second_reading, ocr=True)
     except ToolError as exc:
         content.problem(str(exc))
 
